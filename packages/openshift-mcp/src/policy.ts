@@ -56,15 +56,31 @@ export function assertAllowedKind(apiVersion: string, kind: string): void {
 }
 
 /**
- * Parse OPENSHIFT_ALLOWED_NAMESPACES. Returns undefined when unset, meaning
- * the cluster identity's RBAC alone decides which namespaces are readable.
+ * Parse OPENSHIFT_ALLOWED_NAMESPACES. Returns undefined only when the variable
+ * is absent; a set-but-blank value is refused rather than treated as "all".
+ * The stdio entry point refuses to start without an allowlist (requireAllowedNamespaces).
  */
 export function allowedNamespaces(raw = process.env["OPENSHIFT_ALLOWED_NAMESPACES"]): string[] | undefined {
-  if (raw === undefined || raw.trim() === "") return undefined;
+  if (raw === undefined) return undefined;
   const list = [...new Set(raw.split(",").map((s) => s.trim()).filter(Boolean))];
+  if (list.length === 0) {
+    throw new Error("OPENSHIFT_ALLOWED_NAMESPACES is set but lists no namespaces; name at least one project.");
+  }
   const invalid = list.filter((ns) => !isValidNamespace(ns));
   if (invalid.length) {
     throw new Error(`OPENSHIFT_ALLOWED_NAMESPACES contains invalid namespace(s): ${invalid.join(", ")}`);
+  }
+  return list;
+}
+
+/** Startup guard: the server only runs with a non-empty, valid namespace allowlist. */
+export function requireAllowedNamespaces(raw = process.env["OPENSHIFT_ALLOWED_NAMESPACES"]): string[] {
+  const list = allowedNamespaces(raw);
+  if (!list) {
+    throw new Error(
+      "OPENSHIFT_ALLOWED_NAMESPACES is required. Set it to the comma-separated OpenShift projects this server may read " +
+        "(for example in ~/.raven/.env: OPENSHIFT_ALLOWED_NAMESPACES=abc123-dev,abc123-test).",
+    );
   }
   return list;
 }

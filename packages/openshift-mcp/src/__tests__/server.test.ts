@@ -8,7 +8,19 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createOpenShiftServer } from "../server.js";
+import { allowedNamespaces, requireAllowedNamespaces } from "../policy.js";
 import { KubeOpenShiftReader, loadKubeConfig, type KubeObject, type OpenShiftReader } from "../openshift-client.js";
+
+describe("namespace allowlist configuration", () => {
+  it("requires a non-empty allowlist and never treats a blank value as unrestricted", () => {
+    expect(() => requireAllowedNamespaces(undefined)).toThrow(/OPENSHIFT_ALLOWED_NAMESPACES is required/);
+    for (const blank of ["", "  ", " , ,"]) {
+      expect(() => allowedNamespaces(blank)).toThrow(/lists no namespaces/);
+      expect(() => requireAllowedNamespaces(blank)).toThrow(/lists no namespaces/);
+    }
+    expect(requireAllowedNamespaces("app-dev, app-test,app-dev")).toEqual(["app-dev", "app-test"]);
+  });
+});
 
 describe("loadKubeConfig", () => {
   const dir = mkdtempSync(join(tmpdir(), "raven-openshift-"));
@@ -295,6 +307,55 @@ describe("OpenShift MCP server", () => {
     expect(JSON.parse(output).metadata.name).toBe("owner-6559871234");
   });
 
+  it("redacts credentials in name/value lists, command args and URLs but keeps non-secret keys", async () => {
+    reader.get.mockResolvedValueOnce({
+      apiVersion: "build.openshift.io/v1",
+      kind: "BuildConfig",
+      metadata: { name: "api", namespace: "app-dev" },
+      spec: {
+        source: { git: { uri: "https://deploy:ghp_tok123@github.com/bcgov/app.git" } },
+        strategy: { dockerStrategy: { buildArgs: [{ name: "NPM_TOKEN", value: "npm-abc123" }, { name: "NODE_ENV", value: "production" }] } },
+        params: [{ name: "registry-password", value: "tekton-pw" }],
+        template: {
+          spec: {
+            tolerations: [{ key: "node.kubernetes.io/not-ready", operator: "Exists", effect: "NoExecute" }],
+            affinity: { nodeAffinity: { terms: [{ matchExpressions: [{ key: "topology.kubernetes.io/zone", operator: "In" }] }] } },
+            containers: [
+              {
+                name: "api",
+                command: ["/app/run", "--password", "hunter2", "--api-token=tok-xyz", "--password-file", "/etc/pw", "--port", "8080"],
+                env: [{ name: "DATABASE_URL", value: "postgresql://app:S3cret@Pw@patroni-master:5432/app" }],
+                readinessProbe: { httpGet: { httpHeaders: [{ name: "Authorization", value: "Bearer xyz" }, { name: "Accept", value: "text/plain" }] } },
+              },
+            ],
+          },
+        },
+      },
+    });
+
+    const output = text(
+      await client.callTool({
+        name: "openshift_get_resource",
+        arguments: { apiVersion: "build.openshift.io/v1", kind: "BuildConfig", name: "api", namespace: "app-dev" },
+      }),
+    );
+    const bc = JSON.parse(output);
+    const container = bc.spec.template.spec.containers[0];
+
+    for (const secret of ["ghp_tok123", "npm-abc123", "tekton-pw", "hunter2", "tok-xyz", "S3cret", "Pw@", "Bearer xyz"]) {
+      expect(output).not.toContain(secret);
+    }
+    expect(bc.spec.source.git.uri).toBe("https://[REDACTED]@github.com/bcgov/app.git");
+    expect(container.env[0].value).toBe("postgresql://[REDACTED]@patroni-master:5432/app");
+    expect(container.command).toEqual([
+      "/app/run", "--password", "[REDACTED]", expect.stringMatching(/^--api-/), "--password-file", "/etc/pw", "--port", "8080",
+    ]);
+    expect(bc.spec.strategy.dockerStrategy.buildArgs[1]).toEqual({ name: "NODE_ENV", value: "production" });
+    expect(container.readinessProbe.httpGet.httpHeaders[1]).toEqual({ name: "Accept", value: "text/plain" });
+    expect(bc.spec.template.spec.tolerations[0].key).toBe("node.kubernetes.io/not-ready");
+    expect(bc.spec.template.spec.affinity.nodeAffinity.terms[0].matchExpressions[0].key).toBe("topology.kubernetes.io/zone");
+  });
+
   it("redacts Secrets and credential parameters embedded in Templates", async () => {
     const dockerConfig = Buffer.from('{"auths":{"registry.example":{"auth":"dXNlcjpwYXNz"}}}').toString("base64");
     reader.get.mockResolvedValueOnce({
@@ -435,6 +496,49 @@ describe("OpenShift MCP server", () => {
     });
     expect(result.isError).toBe(true);
     expect(text(result)).toMatch(/over the 100000-character limit/);
+  });
+
+  it("keeps the newest log lines when output is truncated", async () => {
+    const lines = Array.from({ length: 20_000 }, (_, i) => `line ${i} ok`);
+    reader.podLog.mockResolvedValueOnce(`${lines.join("\n")}\nFATAL crash at the end`);
+
+    const output = text(await client.callTool({ name: "openshift_get_pod_logs", arguments: { namespace: "app-dev", name: "api" } }));
+
+    expect(output.length).toBeLessThanOrEqual(100_000);
+    expect(output).toMatch(/^\[earlier output truncated/);
+    expect(output.endsWith("FATAL crash at the end")).toBe(true);
+    expect(output).not.toContain("line 0 ok\n");
+  });
+
+  it("shrinks oversized pod pages and caps image matches instead of failing", async () => {
+    const bulky = (name: string, namespace: string) => {
+      const p = pod(name, namespace, "registry/api:1", "registry/api@sha256:abcd1234");
+      (p.metadata as Record<string, unknown>)["labels"] = Object.fromEntries(
+        Array.from({ length: 40 }, (_, i) => [`example.com/label-${i}`, `value-${i}-${"x".repeat(20)}`]),
+      );
+      return p;
+    };
+    reader.list.mockImplementation(async (_v: string, _k: string, opts: { namespace: string; limit: number }) => ({
+      items: Array.from({ length: opts.limit }, (_, i) => bulky(`api-${i}`, opts.namespace ?? "app-dev")),
+      continueToken: "next",
+    }));
+
+    const listed = await client.callTool({ name: "openshift_list_pods", arguments: { namespace: "app-dev", limit: 200 } });
+    expect(listed.isError).toBeFalsy();
+    const page = JSON.parse(text(listed));
+    expect(page.pods.length).toBeLessThan(200);
+    expect(page.continue).toBe("next");
+    expect(page.note).toMatch(/Page reduced/);
+
+    reader.list.mockReset();
+    reader.list.mockResolvedValue({ items: Array.from({ length: 300 }, (_, i) => bulky(`api-${i}`, "app-dev")) });
+    const found = await client.callTool({ name: "openshift_find_pods_by_image", arguments: { image: "sha256:abcd1234", namespace: "app-dev" } });
+    expect(found.isError).toBeFalsy();
+    const result = JSON.parse(text(found));
+    expect(result).toMatchObject({ totalMatches: 300, truncated: true });
+    expect(result.matches.length).toBeGreaterThan(0);
+    expect(result.matches.length).toBeLessThanOrEqual(50);
+    expect(result.note).toContain(`first ${result.matches.length} of 300`);
   });
 
   it("scans at most 5000 pods across all allowed projects", async () => {
