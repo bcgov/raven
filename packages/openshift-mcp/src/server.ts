@@ -13,7 +13,7 @@ import {
   isValidResourceName,
   resolveNamespace,
 } from "./policy.js";
-import { podUsesImage, redactPrivateKeys, sanitizeObject, summarizeEvent, summarizePod } from "./sanitize.js";
+import { podUsesImage, redactSecrets, sanitizeObject, summarizeEvent, summarizePod } from "./sanitize.js";
 
 const pi = new PiScrubber();
 
@@ -27,6 +27,8 @@ const MAX_TAIL_LINES = 2_000;
 const MAX_LOG_BYTES = 256 * 1024;
 const IMAGE_SCAN_PAGE = 500;
 const IMAGE_SCAN_MAX_PODS = 5_000;
+/** About 1 KB per pod summary keeps the match list well under MAX_OUTPUT_CHARS. */
+const MAX_IMAGE_MATCHES = 50;
 const EVENT_SCAN_PAGE = 500;
 const EVENT_SCAN_MAX = 5_000;
 const READ_ONLY = { readOnlyHint: true } as const;
@@ -76,7 +78,7 @@ const IDENTIFIER_FIELDS = new Map<string, Set<string>>([
 ]);
 
 function scrubText(text: string): string {
-  return pi.scrubText(redactPrivateKeys(text));
+  return pi.scrubText(redactSecrets(text));
 }
 
 /** Scrub PI from string values only, so keys and JSON structure stay intact. */
@@ -92,6 +94,21 @@ function scrubStructured(value: unknown, parent = "", key?: string): unknown {
   return value;
 }
 
+/**
+ * Re-request smaller pages until the result fits the output limit, instead of
+ * slicing JSON, so output stays parseable and the continue token still points
+ * at the first unreturned object.
+ */
+async function fitPage<T extends object>(limit: number, fetch: (pageSize: number) => Promise<T>): Promise<T & { note?: string }> {
+  for (let pageSize = limit; ; pageSize = Math.max(1, Math.floor(pageSize / 2))) {
+    const result = {
+      ...(await fetch(pageSize)),
+      ...(pageSize < limit ? { note: `Page reduced to ${pageSize} item(s) to fit the output limit.` } : {}),
+    };
+    if (pageSize === 1 || JSON.stringify(scrubStructured(result), null, 2).length <= MAX_OUTPUT_CHARS) return result;
+  }
+}
+
 function respond(value: unknown): ToolResult {
   if (typeof value !== "string") {
     const text = JSON.stringify(scrubStructured(value), null, 2);
@@ -105,8 +122,13 @@ function respond(value: unknown): ToolResult {
   }
   let text = scrubText(value);
   if (text.length > MAX_OUTPUT_CHARS) {
-    const suffix = `\n\n[truncated at ${MAX_OUTPUT_CHARS} characters; narrow the request]`;
-    text = text.slice(0, MAX_OUTPUT_CHARS - suffix.length) + suffix;
+    // Logs are requested as a tail, so keep the newest lines and drop the oldest.
+    const marker = `[earlier output truncated to the last ${MAX_OUTPUT_CHARS} characters; lower tailLines or use sinceSeconds]\n\n`;
+    const start = text.length - (MAX_OUTPUT_CHARS - marker.length);
+    const tail = text.slice(start);
+    // Drop the partial first line unless the cut already falls on a line boundary.
+    const firstLineBreak = text[start - 1] === "\n" ? -1 : tail.indexOf("\n");
+    text = marker + (firstLineBreak >= 0 ? tail.slice(firstLineBreak + 1) : tail);
   }
   return { content: [{ type: "text", text }] };
 }
@@ -200,8 +222,10 @@ export function createOpenShiftServer(options: OpenShiftServerOptions = {}): Mcp
     ({ namespace, labelSelector, limit, continue: continueToken }) =>
       run(async () => {
         const ns = resolveNamespace(namespace);
-        const page = await client().list("v1", "Pod", { namespace: ns, labelSelector, limit, continueToken });
-        return { pods: page.items.map(summarizePod), continue: page.continueToken };
+        return fitPage(limit, async (pageSize) => {
+          const page = await client().list("v1", "Pod", { namespace: ns, labelSelector, limit: pageSize, continueToken });
+          return { pods: page.items.map(summarizePod), continue: page.continueToken };
+        });
       }),
   );
 
@@ -239,6 +263,7 @@ export function createOpenShiftServer(options: OpenShiftServerOptions = {}): Mcp
         const matches: ReturnType<typeof summarizePod>[] = [];
         const incompleteNamespaces: string[] = [];
         let scanned = 0;
+        let totalMatches = 0;
         for (const [index, scope] of scopes.entries()) {
           if (scanned >= IMAGE_SCAN_MAX_PODS) {
             incompleteNamespaces.push(...scopes.slice(index).map(label));
@@ -249,20 +274,37 @@ export function createOpenShiftServer(options: OpenShiftServerOptions = {}): Mcp
             const limit = Math.min(IMAGE_SCAN_PAGE, IMAGE_SCAN_MAX_PODS - scanned);
             const page = await client().list("v1", "Pod", { namespace: scope, limit, continueToken });
             scanned += page.items.length;
-            matches.push(...page.items.filter((p) => podUsesImage(p, image)).map(summarizePod));
+            const found = page.items.filter((p) => podUsesImage(p, image));
+            totalMatches += found.length;
+            matches.push(...found.slice(0, MAX_IMAGE_MATCHES - matches.length).map(summarizePod));
             continueToken = page.continueToken;
           } while (continueToken && scanned < IMAGE_SCAN_MAX_PODS);
           if (continueToken) incompleteNamespaces.push(label(scope));
         }
-        return {
-          image,
-          scannedPods: scanned,
-          truncated: incompleteNamespaces.length > 0,
-          ...(incompleteNamespaces.length
-            ? { incompleteNamespaces, note: `Stopped after scanning ${IMAGE_SCAN_MAX_PODS} pods; pass a namespace to search the rest.` }
-            : {}),
-          matches,
+        const build = (shown: ReturnType<typeof summarizePod>[]) => {
+          const notes = [
+            ...(incompleteNamespaces.length
+              ? [`Stopped after scanning ${IMAGE_SCAN_MAX_PODS} pods; pass a namespace to search the rest.`]
+              : []),
+            ...(totalMatches > shown.length
+              ? [`Showing the first ${shown.length} of ${totalMatches} matching pods; pass a namespace or a more specific image.`]
+              : []),
+          ];
+          return {
+            image,
+            scannedPods: scanned,
+            totalMatches,
+            truncated: incompleteNamespaces.length > 0 || totalMatches > shown.length,
+            ...(incompleteNamespaces.length ? { incompleteNamespaces } : {}),
+            ...(notes.length ? { note: notes.join(" ") } : {}),
+            matches: shown,
+          };
         };
+        let result = build(matches);
+        while (result.matches.length > 1 && JSON.stringify(scrubStructured(result), null, 2).length > MAX_OUTPUT_CHARS) {
+          result = build(result.matches.slice(0, Math.floor(result.matches.length / 2)));
+        }
+        return result;
       }),
   );
 
@@ -363,9 +405,7 @@ export function createOpenShiftServer(options: OpenShiftServerOptions = {}): Mcp
         assertAllowedKind(apiVersion, kind);
         const ns = resolveNamespace(namespace);
         await assertNamespaceScoped(apiVersion, kind);
-        // Re-request smaller pages instead of slicing JSON, so output stays parseable
-        // and the continue token still points at the first unreturned object.
-        for (let pageSize = limit; ; pageSize = Math.max(1, Math.floor(pageSize / 2))) {
+        return fitPage(limit, async (pageSize) => {
           const page = await client().list(apiVersion, kind, {
             namespace: ns,
             labelSelector,
@@ -373,13 +413,8 @@ export function createOpenShiftServer(options: OpenShiftServerOptions = {}): Mcp
             limit: pageSize,
             continueToken,
           });
-          const result = {
-            items: page.items.map((item) => sanitizeObject(item)),
-            continue: page.continueToken,
-            ...(pageSize < limit ? { note: `Page reduced to ${pageSize} item(s) to fit the output limit.` } : {}),
-          };
-          if (pageSize === 1 || JSON.stringify(scrubStructured(result), null, 2).length <= MAX_OUTPUT_CHARS) return result;
-        }
+          return { items: page.items.map((item) => sanitizeObject(item)), continue: page.continueToken };
+        });
       }),
   );
 
