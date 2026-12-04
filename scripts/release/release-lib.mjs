@@ -442,6 +442,7 @@ function releaseSmokeEnvironment(home) {
     USERPROFILE: home,
     RAVEN_RELEASE_SMOKE_TEST: "1",
     JARVIS_BASE_URL: "https://jarvis.example.test",
+    OPENSHIFT_ALLOWED_NAMESPACES: "release-smoke-test",
   };
 }
 
