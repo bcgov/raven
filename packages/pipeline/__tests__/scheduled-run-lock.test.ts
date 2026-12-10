@@ -25,7 +25,7 @@ function runScript(): { logs: string; pipelineRan: boolean; status: number } {
   const result = spawnSync("bash", [SCRIPT], {
     env: {
       PATH: process.env["PATH"]!,
-      HOME: workDir, // no ~/.raven/.env → pre-flight is skipped with a WARN
+      HOME: workDir, // no ATLASSIAN_BASE_URL and no built loader in the stub repo → pre-flight is skipped with a WARN
       RAVEN_REPO: join(workDir, "repo"),
       RAVEN_LOG_DIR: join(workDir, "logs"),
       PIPELINE_SERVER: "testserver",

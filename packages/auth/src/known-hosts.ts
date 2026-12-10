@@ -231,7 +231,7 @@ export function verifyHostKey(
       message:
         `No known_hosts file at ${knownHostsPath()}, so the identity of "${host}" cannot be ` +
         `verified. Connect once with the ssh client to record the key, or set ` +
-        `${INSECURE_HOST_KEYS_ENV}=true in ~/.raven/.env to accept any key (previous behavior).`,
+        `${INSECURE_HOST_KEYS_ENV}=true in the RAVEN credential store to accept any key (previous behavior).`,
     };
   }
 
@@ -262,7 +262,7 @@ export function verifyHostKey(
       reason: "host-not-found",
       message:
         `"${host}" is not present in ${knownHostsPath()}. Connect once with the ssh client to ` +
-        `record its key, or set ${INSECURE_HOST_KEYS_ENV}=true in ~/.raven/.env to accept any ` +
+        `record its key, or set ${INSECURE_HOST_KEYS_ENV}=true in the RAVEN credential store to accept any ` +
         `key (previous behavior).`,
     };
   }

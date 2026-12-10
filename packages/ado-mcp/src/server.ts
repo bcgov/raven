@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import sanitizeHtml from "sanitize-html";
-import { PiScrubber } from "@nrs/auth";
+import { PiScrubber, credentialSetupHint } from "@nrs/auth";
 import { AdoClient } from "./ado-client.js";
 import type { AdoWorkItem, AdoWorkItemUpdate, AdoPatchOperation } from "./types.js";
 
@@ -92,7 +92,7 @@ export function createAdoServer(): McpServer {
   const server = new McpServer(
     { name: "RAVEN Azure DevOps / TFS", version: "0.1.0" },
     {
-      instructions: `You have access to tools for Azure DevOps Services and Azure DevOps Server / TFS. Set ADO_BASE_URL explicitly to https://dev.azure.com for Cloud or the on-prem Server HTTPS base URL; set ADO_DEFAULT_COLLECTION to the Cloud organization name or the Server collection (or pass collection to a tool other than list_projects). Server URLs include collection/project paths such as /COLLECTION/PROJECT and classic build or release pages under /_build and /_release. Tools cover work items, repositories, pull requests, and pipelines. Write tools (create_work_item, update_work_item, add_work_item_comment, create_pull_request) modify live ADO data — confirm with the user before calling them. Set ADO_PAT and ADO_DEFAULT_PROJECT in ~/.raven/.env (or the DPAPI-encrypted equivalent on Windows).${WORKAROUND_NOTE}`,
+      instructions: `You have access to tools for Azure DevOps Services and Azure DevOps Server / TFS. Set ADO_BASE_URL explicitly to https://dev.azure.com for Cloud or the on-prem Server HTTPS base URL; set ADO_DEFAULT_COLLECTION to the Cloud organization name or the Server collection (or pass collection to a tool other than list_projects). Server URLs include collection/project paths such as /COLLECTION/PROJECT and classic build or release pages under /_build and /_release. Tools cover work items, repositories, pull requests, and pipelines. Write tools (create_work_item, update_work_item, add_work_item_comment, create_pull_request) modify live ADO data — confirm with the user before calling them. Set ADO_PAT and ADO_DEFAULT_PROJECT in the RAVEN credential store.${WORKAROUND_NOTE}`,
     }
   );
 
@@ -102,7 +102,7 @@ export function createAdoServer(): McpServer {
     if (!client) {
       const baseUrl = process.env["ADO_BASE_URL"]?.trim();
       const pat     = process.env["ADO_PAT"];
-      if (!pat)     throw new Error("ADO_PAT is not set. Add it to ~/.raven/.env.");
+      if (!pat)     throw new Error("ADO_PAT is not set. " + credentialSetupHint());
       if (!baseUrl) throw new Error("ADO_BASE_URL is not set. Configure an explicit HTTPS Azure DevOps Cloud or Server URL.");
       const apiVersion = process.env["ADO_API_VERSION"] ?? "7.1";
       client = new AdoClient(baseUrl, pat, apiVersion);

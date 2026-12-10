@@ -2,7 +2,7 @@ import { exec } from "node:child_process";
 import { promisify } from "node:util";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { loadEnvVar, shellEscape } from "@nrs/auth";
+import { loadEnvVar, shellEscape, credentialSetupHint } from "@nrs/auth";
 
 const execAsync = promisify(exec);
 
@@ -45,7 +45,7 @@ export async function execServerTool(
     return {
       stdout: "",
       stderr:
-        "SERVER_A_PASSWORD not set. Add it to ~/.raven/.env or set it as an environment variable.",
+        "SERVER_A_PASSWORD not set. " + credentialSetupHint(),
       exitCode: 1,
     };
   }

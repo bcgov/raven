@@ -137,7 +137,7 @@ When the AI connects to an MCP server, it receives a tool manifest — a list of
 │  └───────────────────┘            └──────────┬───────────┘     │
 │                                              │ Local CSV        │
 │  ┌────────────────────────────────────────┐                     │
-│  │ ~/.raven/.env (credentials, local)     │                     │
+│  │ OS credential store (keychain / DPAPI) │                     │
 │  │ Permissions: 600 (owner read/write)    │                     │
 │  └────────────────────────────────────────┘                     │
 └─────────────────────────────────────────────────────────────────┘
@@ -164,7 +164,7 @@ When the AI connects to an MCP server, it receives a tool manifest — a list of
 |----------|-----------|
 | **Local-only execution** | Raven-owned MCP servers run as local processes — no cloud deployment, no exposed ports. Hosted Sysdig Secure is a client-managed remote OAuth MCP server, not a Raven process |
 | **stdio transport for Raven-owned servers** | No inbound HTTP listeners or WebSocket endpoints; the Jarvis proxy has an outbound connection, and hosted Sysdig connects directly over HTTPS |
-| **Separate credential store** | `~/.raven/.env` with `chmod 600` — credentials never in code or MCP responses |
+| **Separate credential store** | macOS login keychain or Windows DPAPI file — credentials never in code, plain-text files or MCP responses |
 | **Per-tool schema validation** | Zod schemas enforce parameter types, ranges, and enums at the boundary |
 | **PI scrubbing layer** | Raven-owned servers that use `PiScrubber` anonymize output; the Jarvis proxy and hosted Sysdig do not pass responses through it |
 | **Read-only by default** | 121 of 181 locally-registered tools are read-only; 60 are writes. Jenkins and Artifactory writes include protected local transfers and guarded upstream mutations. See [TOOL_INVENTORY.md](TOOL_INVENTORY.md) for the authoritative split |
@@ -202,7 +202,7 @@ Raven-owned MCP servers (apart from the Jarvis proxy's dynamic tool registration
 
 ```typescript
 // index.ts — Entry point
-loadEnv();                              // Read ~/.raven/.env
+loadEnv();                              // Read the OS credential store
 const server = createXxxServer();       // Register tools
 const transport = new StdioServerTransport();
 await server.connect(transport);        // Listen on stdin/stdout
@@ -295,10 +295,10 @@ The complete, current tool inventory — every server, every tool, the read/writ
 
 ### 6.1 Credential Storage
 
-Credentials are stored in `~/.raven/.env` with restricted file permissions (`chmod 600`):
+Credentials and settings are stored in the operating system's credential store: one login-keychain record on macOS (service `raven`), or the DPAPI-encrypted `~/.raven/.env.dpapi` on Windows. Both are written by the setup scripts under `scripts/`. A plain-text `~/.raven/.env` is no longer read on any platform; a leftover file only triggers a startup reminder to import and delete it. On Linux there is no store and settings come from environment variables.
 
 ```
-~/.raven/.env
+OS credential store
 ├── ATLASSIAN_BASE_URL    (internal BC Gov URL)
 ├── ATLASSIAN_EMAIL       (user's gov.bc.ca email)
 ├── ATLASSIAN_PASSWORD    (user's IDIR password)
@@ -323,7 +323,7 @@ Credentials are stored in `~/.raven/.env` with restricted file permissions (`chm
 ### 6.2 How Credentials Flow (and Where They Don't)
 
 ```
-~/.raven/.env
+OS credential store (keychain / DPAPI)
     │
     ▼
 loadEnv()  →  process.env  →  SessionManager  →  HTTP Headers (Cookie / Authorization)
@@ -335,9 +335,9 @@ loadEnv()  →  process.env  →  SessionManager  →  HTTP Headers (Cookie / Au
 
 **Credentials are present only in these places:**
 
-1. **The `.env` file on disk** (encrypted at rest via macOS FileVault)
+1. **The OS credential store** (login keychain on macOS; DPAPI-encrypted file on Windows, bound to the user account and machine)
 2. **Process memory** (ephemeral, cleared when the MCP server exits)
-3. **The environment of the short-lived browser-capture subprocess.** It inherits the MCP server's whole environment, so every credential loaded from `.env`, for as long as a browser login runs. With autofill enabled (the default whenever complete `IDIR_*` or `ATLASSIAN_*` credentials are set; `RAVEN_AUTH_AUTOFILL=off` disables it) the password is also typed into the identity provider's HTTPS login page and nowhere else.
+3. **The environment of the short-lived browser-capture subprocess.** It inherits the MCP server's whole environment, so every credential loaded from the credential store, for as long as a browser login runs. With autofill enabled (the default whenever complete `IDIR_*` or `ATLASSIAN_*` credentials are set; `RAVEN_AUTH_AUTOFILL=off` disables it) the password is also typed into the identity provider's HTTPS login page and nowhere else.
 
 The browser-capture profile (`~/.workflow-suite/browser-profile`) also holds identity-provider session cookies at rest, so a later login can complete without typing ("Stay signed in"). On macOS and Linux Playwright runs Chromium with a mock keychain, so that cookie store is not encrypted by the system keychain: it is protected by the directory's mode (0700) and by disk encryption, and on Windows by the permissions on the user profile. Deleting the directory discards the local copy; the sessions themselves stay valid at the identity provider until they expire or are revoked.
 
@@ -412,7 +412,7 @@ The Jarvis proxy does not instantiate `PiScrubber`; hosted Sysdig runs outside R
 
 ### 7.5 Enabling PI Scrubbing
 
-PI scrubbing is controlled by the `RAVEN_SCRUB_PI` environment variable in `~/.raven/.env`:
+PI scrubbing is controlled by the `RAVEN_SCRUB_PI` setting (credential store or environment variable):
 
 ```env
 RAVEN_SCRUB_PI=true
@@ -546,7 +546,7 @@ At no point in this flow do credentials appear in the MCP response:
 
 | Location | Contains Credentials? | Why |
 |----------|----------------------|-----|
-| `~/.raven/.env` | Yes | Source of truth, `chmod 600` |
+| OS credential store (keychain item / `~/.raven/.env.dpapi`) | Yes | Source of truth, encrypted at rest by the OS |
 | `process.env` | Yes | In-memory only, ephemeral |
 | HTTP request headers | Yes | On the wire (TLS-encrypted) |
 | HTTP response body | No | APIs return data, not auth tokens |
@@ -682,7 +682,7 @@ The MCP protocol architecture makes this structurally difficult:
 | **OWASP Top 10 — Injection** | Zod schema validation on all tool parameters. SSH command allowlist prevents shell injection. |
 | **OWASP Top 10 — Broken Access Control** | All operations use the authenticated user's permissions. No privilege escalation. |
 | **OWASP Top 10 — Cryptographic Failures** | Credentials never in logs, responses, or code. TLS for all network traffic. |
-| **OWASP Top 10 — SSRF** | No tool accepts an arbitrary URL as a parameter. Endpoints are fixed by configuration (`~/.raven/.env`), not chosen by the AI; the `jarvis-mcp` proxy forwards only to its configured Jarvis endpoint (§11.3). |
+| **OWASP Top 10 — SSRF** | No tool accepts an arbitrary URL as a parameter. Endpoints are fixed by configuration (the credential store), not chosen by the AI; the `jarvis-mcp` proxy forwards only to its configured Jarvis endpoint (§11.3). |
 | **Least Privilege** | Read-only by default (121 of 181 local tools; see [TOOL_INVENTORY.md](TOOL_INVENTORY.md)). Jenkins mutations remain subject to controller authorization and protected-file/secret-source controls; Artifactory writes are confined to artifacts, properties, and protected transfer directories. SSH remains read-only. |
 | **GitHub Copilot Business DPA** | Zero data retention. Prompts and responses not stored or used for training. |
 
@@ -782,11 +782,11 @@ Each MCP server is launched as a local Node.js process:
 - No network ports exposed (stdio only)
 - No environment variables containing secrets in the config file
 - Each server is an isolated process with its own memory space
-- Credentials loaded from `~/.raven/.env` at runtime, not from the config
+- Credentials loaded from the OS credential store at runtime, not from the config
 
 ### B.2 Required Environment Variables
 
-Stored in `~/.raven/.env` (not committed to version control). The table below lists the core variables; the **complete, code-derived env-var reference** (every server, required/optional, sensitive flags) lives in [TOOL_INVENTORY.md](TOOL_INVENTORY.md#environment-variables):
+Stored in the OS credential store (never in the repository). The table below lists the core variables; the **complete, code-derived env-var reference** (every server, required/optional, sensitive flags) lives in [TOOL_INVENTORY.md](TOOL_INVENTORY.md#environment-variables):
 
 | Variable | Purpose | Used By |
 |----------|---------|---------|

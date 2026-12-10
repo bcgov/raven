@@ -5,6 +5,7 @@ import {
   loadKeychain,
   readKeychainRecord,
   writeKeychainRecord,
+  clearKeychainRecord,
   setKeychainEntry,
   deleteKeychainEntry,
   KeychainReadError,
@@ -85,15 +86,36 @@ describe("loadKeychain", () => {
       throw new Error("The specified item could not be found in the keychain.");
     });
 
-    expect(() => loadKeychain(exec)).not.toThrow();
+    const warn = vi.fn();
+    expect(() => loadKeychain(exec, warn)).not.toThrow();
     expect(process.env["RAVEN_TEST_KC_A"]).toBeUndefined();
+    expect(warn).not.toHaveBeenCalled();
   });
 
-  it("silently no-ops on a corrupt blob", () => {
-    const exec = vi.fn().mockReturnValue("garbage!!");
+  it("warns, without throwing or echoing stored data, on a corrupt blob", () => {
+    // Valid base64 of text that is not JSON: a JSON syntax error would quote it.
+    const stored = Buffer.from("hunter2-not-json").toString("base64");
+    const exec = vi.fn().mockReturnValue(stored);
+    const warn = vi.fn();
 
-    expect(() => loadKeychain(exec)).not.toThrow();
+    expect(() => loadKeychain(exec, warn)).not.toThrow();
     expect(process.env["RAVEN_TEST_KC_A"]).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+    const message = warn.mock.calls[0][0] as string;
+    expect(message).toContain("were not loaded from the macOS login keychain");
+    expect(message).toContain("--verify");
+    expect(message).not.toContain("hunter2");
+  });
+
+  it("warns when the keychain is locked or access is denied", () => {
+    const exec = vi.fn(() => {
+      throw Object.assign(new Error("User interaction is not allowed."), { status: 36 });
+    });
+    const warn = vi.fn();
+
+    expect(() => loadKeychain(exec, warn)).not.toThrow();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain("User interaction is not allowed.");
   });
 
   it("skips keys that don't match KEYCHAIN_KEY_PATTERN", () => {
@@ -176,7 +198,9 @@ describe("writeKeychainRecord", () => {
   it("writes via `security -i` with the blob on stdin, never in argv", () => {
     const exec = vi.fn().mockReturnValue("");
     writeKeychainRecord({ A: "1" }, exec);
-    const [cmd, args, opts] = exec.mock.calls[0];
+    const writes = exec.mock.calls.filter(([, a]) => a[0] === "-i");
+    expect(writes).toHaveLength(1);
+    const [cmd, args, opts] = writes[0];
     expect(cmd).toBe("/usr/bin/security");
     expect(args).toEqual(["-i"]);
     const line = (opts as { input: string }).input;
@@ -190,7 +214,7 @@ describe("writeKeychainRecord", () => {
     process.env["RAVEN_KEYCHAIN_SERVICE"] = "raven-test";
     const exec = vi.fn().mockReturnValue("");
     writeKeychainRecord({}, exec);
-    const [, , opts] = exec.mock.calls[0];
+    const [, , opts] = exec.mock.calls.find(([, a]) => a[0] === "-i")!;
     expect((opts as { input: string }).input).toContain("-s raven-test -a credentials");
   });
 
@@ -201,10 +225,10 @@ describe("writeKeychainRecord", () => {
     expect(() => writeKeychainRecord({ A: "1" }, exec)).toThrow(/User interaction/);
   });
 
-  it("rejects an oversized record without calling security -i", () => {
-    const exec = vi.fn();
-    expect(() => writeKeychainRecord({ BIG: "x".repeat(5000) }, exec)).toThrow(/too large/);
-    expect(exec).not.toHaveBeenCalled();
+  it("rejects a record beyond the chunk limit without writing anything", () => {
+    const exec = vi.fn().mockReturnValue("");
+    expect(() => writeKeychainRecord({ BIG: "x".repeat(60_000) }, exec)).toThrow(/too large/);
+    expect(exec.mock.calls.filter(([, a]) => a[0] === "-i")).toHaveLength(0);
   });
 });
 
@@ -312,6 +336,245 @@ describe("keychainService validation", () => {
     expect(() => readKeychainRecord(exec)).toThrow(/RAVEN_KEYCHAIN_SERVICE/);
     expect(() => writeKeychainRecord({ A: "1" }, exec)).toThrow(/RAVEN_KEYCHAIN_SERVICE/);
     expect(exec).not.toHaveBeenCalled();
-    expect(() => loadKeychain(exec)).not.toThrow();
+    const warn = vi.fn();
+    expect(() => loadKeychain(exec, warn)).not.toThrow();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** A fake `security` keeping every account's value in memory, like a keychain. */
+function fakeKeychain() {
+  const items = new Map<string, string>();
+  const account = (args: string[]) => args[args.indexOf("-a") + 1]!;
+  const exec = vi.fn((_cmd: string, args: string[], opts: { input?: string }) => {
+    if (args[0] === "find-generic-password") {
+      const value = items.get(account(args));
+      if (value === undefined) throw new Error("The specified item could not be found in the keychain.");
+      return value + "\n";
+    }
+    if (args[0] === "-i") {
+      const line = opts.input!;
+      expect(Buffer.byteLength(line, "utf-8")).toBeLessThanOrEqual(4095);
+      const parts = line.trim().split(" ");
+      items.set(parts[parts.indexOf("-a") + 1]!, parts[parts.indexOf("-w") + 1] ?? "");
+      return "";
+    }
+    if (args[0] === "delete-generic-password") {
+      if (!items.delete(account(args))) throw new Error("The specified item could not be found in the keychain.");
+      return "";
+    }
+    throw new Error(`unexpected args ${args.join(" ")}`);
+  });
+  return { exec, items };
+}
+
+describe("records larger than one keychain item", () => {
+  const big = () => ({
+    ATLASSIAN_PASSWORD: "p".repeat(40),
+    JARVIS_TOKEN: "j".repeat(3000),
+    SPO_FEDAUTH: "f".repeat(4000),
+  });
+
+  it("round-trips a record that does not fit in one `security -i` command", () => {
+    const { exec, items } = fakeKeychain();
+    writeKeychainRecord(big(), exec);
+
+    expect(items.get("credentials")).toMatch(/^raven-chunked:1:[a-f0-9]{8}:\d+$/);
+    expect(items.size).toBeGreaterThan(3);
+    const generation = /^raven-chunked:1:([a-f0-9]{8}):/.exec(items.get("credentials")!)![1];
+    expect(items.get("credentials.generations")).toBe(`raven-generations:1:${generation}`);
+    expect(readKeychainRecord(exec)).toEqual(big());
+  });
+
+  it("keeps a small record as one item in the original format", () => {
+    const { exec, items } = fakeKeychain();
+    writeKeychainRecord({ A: "1" }, exec);
+
+    expect([...items.keys()]).toEqual(["credentials"]);
+    expect(decodeKeychainBlob(items.get("credentials")!)).toEqual({ A: "1" });
+  });
+
+  it("removes the pieces of the record it replaces", () => {
+    const { exec, items } = fakeKeychain();
+    writeKeychainRecord(big(), exec);
+    const firstGeneration = [...items.keys()].filter((k) => /^credentials\.[a-f0-9]{8}\.\d+$/.test(k));
+    expect(firstGeneration.length).toBeGreaterThan(1);
+
+    writeKeychainRecord({ ...big(), EXTRA: "x" }, exec);
+    for (const key of firstGeneration) expect(items.has(key)).toBe(false);
+    expect(readKeychainRecord(exec)).toEqual({ ...big(), EXTRA: "x" });
+
+    writeKeychainRecord({ A: "1" }, exec);
+    expect([...items.keys()]).toEqual(["credentials"]);
+  });
+
+  it("leaves the previous record readable when a piece fails to write", () => {
+    const { exec, items } = fakeKeychain();
+    writeKeychainRecord({ A: "1" }, exec);
+    const real = exec.getMockImplementation()!;
+    let writes = 0;
+    exec.mockImplementation((cmd, args, opts) => {
+      if (args[0] === "-i" && ++writes === 2) throw new Error("User interaction is not allowed.");
+      return real(cmd, args, opts);
+    });
+
+    expect(() => writeKeychainRecord(big(), exec)).toThrow(/User interaction/);
+    exec.mockImplementation(real);
+    expect(decodeKeychainBlob(items.get("credentials")!)).toEqual({ A: "1" });
+    expect(readKeychainRecord(exec)).toEqual({ A: "1" });
+  });
+
+  it("throws KeychainReadError when a piece is missing", () => {
+    const { exec, items } = fakeKeychain();
+    writeKeychainRecord(big(), exec);
+    items.delete([...items.keys()].find((k) => k.endsWith(".1"))!);
+
+    expect(() => readKeychainRecord(exec)).toThrow(KeychainReadError);
+  });
+
+  it("removes pieces left behind by an interrupted write on the next write", () => {
+    const { exec, items } = fakeKeychain();
+    writeKeychainRecord({ A: "1" }, exec);
+    const real = exec.getMockImplementation()!;
+    let writes = 0;
+    // Write 1 is the generation list, 2 and 3 are pieces; the 4th fails.
+    exec.mockImplementation((cmd, args, opts) => {
+      if (args[0] === "-i" && ++writes === 4) throw new Error("User interaction is not allowed.");
+      return real(cmd, args, opts);
+    });
+    const huge = { ...big(), MORE: "m".repeat(4000) };
+    expect(() => writeKeychainRecord(huge, exec)).toThrow(/User interaction/);
+    exec.mockImplementation(real);
+
+    const orphans = [...items.keys()].filter((k) => /^credentials\.[a-f0-9]{8}\.\d+$/.test(k));
+    expect(orphans.length).toBe(2);
+    expect(readKeychainRecord(exec)).toEqual({ A: "1" });
+
+    writeKeychainRecord({ A: "2" }, exec);
+    expect([...items.keys()]).toEqual(["credentials"]);
+  });
+
+  it("keeps a generation listed when its pieces could not be removed, and retries later", () => {
+    const { exec, items } = fakeKeychain();
+    writeKeychainRecord(big(), exec);
+    const real = exec.getMockImplementation()!;
+    exec.mockImplementation((cmd, args, opts) => {
+      if (args[0] === "delete-generic-password") throw new Error("User interaction is not allowed.");
+      return real(cmd, args, opts);
+    });
+    writeKeychainRecord({ A: "1" }, exec);
+    expect(readKeychainRecord(exec)).toEqual({ A: "1" });
+    expect(items.get("credentials.generations")).toMatch(/^raven-generations:1:[a-f0-9]{8}$/);
+
+    exec.mockImplementation(real);
+    writeKeychainRecord({ A: "2" }, exec);
+    expect([...items.keys()]).toEqual(["credentials"]);
+  });
+
+  it("removes later pieces on a retry, after an attempt that stopped part-way", () => {
+    const { exec, items } = fakeKeychain();
+    writeKeychainRecord(big(), exec);
+    const pieces = () => [...items.keys()].filter((k) => /^credentials\.[a-f0-9]{8}\.\d+$/.test(k));
+    expect(pieces().length).toBeGreaterThan(1);
+
+    // Piece 1 is removed, piece 2 cannot be: the generation must stay listed.
+    const real = exec.getMockImplementation()!;
+    exec.mockImplementation((cmd, args, opts) => {
+      if (args[0] === "delete-generic-password" && args[args.indexOf("-a") + 1]!.endsWith(".2")) {
+        throw new Error("User interaction is not allowed.");
+      }
+      return real(cmd, args, opts);
+    });
+    expect(() => clearKeychainRecord(exec)).toThrow(/Could not remove/);
+    expect(pieces().some((k) => k.endsWith(".1"))).toBe(false);
+    expect(pieces().some((k) => k.endsWith(".2"))).toBe(true);
+
+    // The retry starts at a gap (piece 1 is gone) and must not stop there.
+    exec.mockImplementation(real);
+    expect(clearKeychainRecord(exec)).toBe(true);
+    expect(items.size).toBe(0);
+  });
+
+  it("reads the new record when a write replaces the pieces mid-read", () => {
+    const { exec, items } = fakeKeychain();
+    writeKeychainRecord(big(), exec);
+    const real = exec.getMockImplementation()!;
+    let interrupted = false;
+    exec.mockImplementation((cmd, args, opts) => {
+      const account = args[args.indexOf("-a") + 1] ?? "";
+      // Just before the reader fetches its first piece, another process
+      // stores a new record and removes the pieces the reader was sent to.
+      if (!interrupted && args[0] === "find-generic-password" && /\.\d+$/.test(account)) {
+        interrupted = true;
+        exec.mockImplementation(real);
+        writeKeychainRecord({ ...big(), N: "new" }, exec);
+      }
+      return real(cmd, args, opts);
+    });
+
+    expect(readKeychainRecord(exec)).toEqual({ ...big(), N: "new" });
+    expect(interrupted).toBe(true);
+    expect(items.has("credentials")).toBe(true);
+  });
+
+  it("still reports a missing piece as corrupt when the main item did not change", () => {
+    const { exec, items } = fakeKeychain();
+    writeKeychainRecord(big(), exec);
+    const piece = [...items.keys()].find((k) => /^credentials\.[a-f0-9]{8}\.1$/.test(k))!;
+    items.delete(piece);
+    expect(() => readKeychainRecord(exec)).toThrow(KeychainReadError);
+  });
+
+  it("does not clear or write when the generation list exists but cannot be read", () => {
+    const { exec, items } = fakeKeychain();
+    writeKeychainRecord(big(), exec);
+    const before = new Map(items);
+    const real = exec.getMockImplementation()!;
+    exec.mockImplementation((cmd, args, opts) => {
+      if (args[0] === "find-generic-password" && args[args.indexOf("-a") + 1] === "credentials.generations") {
+        throw new Error("User interaction is not allowed.");
+      }
+      return real(cmd, args, opts);
+    });
+
+    expect(() => clearKeychainRecord(exec)).toThrow(KeychainReadError);
+    expect(() => writeKeychainRecord({ A: "1" }, exec)).toThrow(KeychainReadError);
+    expect(items).toEqual(before);
+  });
+
+  it("never reuses a generation that may still have pieces", () => {
+    const { exec, items } = fakeKeychain();
+    writeKeychainRecord(big(), exec);
+    const first = /^raven-chunked:1:([a-f0-9]{8}):/.exec(items.get("credentials")!)![1]!;
+    for (let i = 0; i < 5; i++) {
+      writeKeychainRecord({ ...big(), N: String(i) }, exec);
+      const now = /^raven-chunked:1:([a-f0-9]{8}):/.exec(items.get("credentials")!)![1]!;
+      expect(items.get("credentials.generations")).toBe(`raven-generations:1:${now}`);
+      expect(readKeychainRecord(exec)).toEqual({ ...big(), N: String(i) });
+    }
+    expect([...items.keys()].some((k) => k.startsWith(`credentials.${first}.`))).toBe(false);
+  });
+
+  it("clearKeychainRecord removes the record, its pieces and the generation list", () => {
+    const { exec, items } = fakeKeychain();
+    expect(clearKeychainRecord(exec)).toBe(false);
+
+    writeKeychainRecord(big(), exec);
+    expect(clearKeychainRecord(exec)).toBe(true);
+    expect(items.size).toBe(0);
+
+    writeKeychainRecord({ A: "1" }, exec);
+    expect(clearKeychainRecord(exec)).toBe(true);
+    expect(items.size).toBe(0);
+  });
+
+  it("supports setKeychainEntry and deleteKeychainEntry across the size boundary", () => {
+    const { exec } = fakeKeychain();
+    setKeychainEntry("SMALL", "1", exec);
+    setKeychainEntry("LARGE", "L".repeat(5000), exec);
+    expect(readKeychainRecord(exec)).toEqual({ SMALL: "1", LARGE: "L".repeat(5000) });
+
+    expect(deleteKeychainEntry("LARGE", exec)).toBe(true);
+    expect(readKeychainRecord(exec)).toEqual({ SMALL: "1" });
   });
 });

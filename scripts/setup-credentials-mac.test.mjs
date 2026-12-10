@@ -1,5 +1,17 @@
 import { describe, it, expect } from "vitest";
-import { mask, seedDefaults, normalizeAnswer, applyAnswer, validateRecord } from "./setup-credentials-mac.lib.mjs";
+import {
+  mask,
+  seedDefaults,
+  normalizeAnswer,
+  applyAnswer,
+  validateRecord,
+  isSensitiveName,
+  mergeEnvFile,
+  importOutcome,
+  parseArgs,
+  hasLineBreak,
+  unresolvedKeys,
+} from "./setup-credentials-mac.lib.mjs";
 
 describe("mask", () => {
   it("masks short values entirely", () => {
@@ -151,5 +163,155 @@ describe("validateRecord", () => {
       ADO_PAT: "pat", ADO_BASE_URL: "https://dev.azure.com",
       SONARQUBE_TOKEN: "token", SONARQUBE_URL: "https://sonarcloud.io",
     })).toEqual([]);
+  });
+});
+
+describe("isSensitiveName", () => {
+  it("hides passwords, tokens, PATs, passphrases and keys", () => {
+    for (const name of [
+      "ATLASSIAN_PASSWORD",
+      "GITHUB_TOKEN",
+      "ADO_PAT",
+      "SSH_KEY_PASSPHRASE",
+      "SMTP_PASSWORD",
+      "SPO_FEDAUTH",
+      "SOME_API_KEY",
+    ]) {
+      expect(isSensitiveName(name), name).toBe(true);
+    }
+  });
+
+  it("echoes ordinary settings", () => {
+    for (const name of ["ATLASSIAN_BASE_URL", "RAVEN_SCRUB_PI", "SSH_KEY_PATH", "SSH_KEY_HOSTS", "ADO_API_VERSION"]) {
+      expect(isSensitiveName(name), name).toBe(false);
+    }
+  });
+});
+
+describe("mergeEnvFile", () => {
+  it("adds settings the record lacks and reports their names", () => {
+    const result = mergeEnvFile({ A: "stored" }, { B: "from-file", RATE_LIMIT_SSH_RPS: "2" });
+    expect(result.record).toEqual({ A: "stored", B: "from-file", RATE_LIMIT_SSH_RPS: "2" });
+    expect(result.imported).toEqual(["B", "RATE_LIMIT_SSH_RPS"]);
+  });
+
+  it("keeps the stored value when both have the key", () => {
+    const result = mergeEnvFile({ A: "stored" }, { A: "from-file" });
+    expect(result.record).toEqual({ A: "stored" });
+    expect(result.alreadyStored).toEqual(["A"]);
+    expect(result.imported).toEqual([]);
+  });
+
+  it("leaves out skipped keys, empty values and invalid names", () => {
+    const result = mergeEnvFile({}, { CUT: "pa", EMPTY: "", "bad-name": "x", OK: "1" }, ["CUT"]);
+    expect(result.record).toEqual({ OK: "1" });
+    expect(result.skipped).toEqual(["CUT"]);
+    expect(result.invalid).toEqual(["bad-name"]);
+  });
+
+  it("does not modify the record passed in", () => {
+    const record = { A: "1" };
+    mergeEnvFile(record, { B: "2" });
+    expect(record).toEqual({ A: "1" });
+  });
+});
+
+describe("importOutcome", () => {
+  it("allows deleting the file only when every setting was taken from it", () => {
+    expect(importOutcome([], [])).toEqual({ complete: true, pending: [], exitCode: 0 });
+  });
+
+  it("keeps the file and fails when a value was cut short at a #", () => {
+    expect(importOutcome(["SMTP_PASSWORD"], [])).toEqual({
+      complete: false,
+      pending: ["SMTP_PASSWORD"],
+      exitCode: 1,
+    });
+  });
+
+  it("keeps the file, without failing, when a setting was already stored", () => {
+    expect(importOutcome([], ["JENKINS_URL"])).toEqual({
+      complete: false,
+      pending: ["JENKINS_URL"],
+      exitCode: 0,
+    });
+  });
+
+  it("lists a setting once when it is both cut short and already stored", () => {
+    expect(importOutcome(["A_TOKEN"], ["A_TOKEN", "B_URL"]).pending).toEqual(["A_TOKEN", "B_URL"]);
+  });
+});
+
+describe("parseArgs", () => {
+  it("defaults to the interactive setup", () => {
+    expect(parseArgs([])).toEqual({ action: "setup" });
+  });
+
+  it("recognizes each mode", () => {
+    expect(parseArgs(["--verify"])).toEqual({ action: "verify" });
+    expect(parseArgs(["--help"])).toEqual({ action: "help" });
+    expect(parseArgs(["--clear"])).toEqual({ action: "clear" });
+    expect(parseArgs(["--import-env"])).toEqual({ action: "import", path: undefined });
+    expect(parseArgs(["--import-env", "/tmp/x.env"])).toEqual({ action: "import", path: "/tmp/x.env" });
+    expect(parseArgs(["--set", "RAVEN_SCRUB_PI"])).toEqual({ action: "set", key: "RAVEN_SCRUB_PI" });
+    expect(parseArgs(["--unset", "SMTP_PASSWORD"])).toEqual({ action: "unset", key: "SMTP_PASSWORD" });
+  });
+
+  it("rejects a value on the command line, so secrets never reach argv", () => {
+    expect(() => parseArgs(["--set", "SMTP_PASSWORD=hunter2"])).toThrow(/not a valid setting name/);
+    expect(() => parseArgs(["--set", "SMTP_PASSWORD", "hunter2"])).toThrow(/Unrecognized/);
+  });
+
+  it("rejects unknown flags instead of starting the prompts", () => {
+    expect(() => parseArgs(["--verfy"])).toThrow(/Unrecognized/);
+    expect(() => parseArgs(["--set"])).toThrow(/Unrecognized/);
+  });
+});
+
+describe("values that contain a line break", () => {
+  it("detects CR and LF anywhere in a value", () => {
+    expect(hasLineBreak("one\ntwo")).toBe(true);
+    expect(hasLineBreak("one\rtwo")).toBe(true);
+    expect(hasLineBreak("one two")).toBe(false);
+  });
+
+  it("are not imported, and are named so the caller can report them", () => {
+    const result = mergeEnvFile({}, { MULTI: "line1\nline2", OK: "1" });
+    expect(result.record).toEqual({ OK: "1" });
+    expect(result.multiline).toEqual(["MULTI"]);
+    expect(result.imported).toEqual(["OK"]);
+  });
+
+  it("are not offered as prompt defaults", () => {
+    expect(seedDefaults(["A", "B"], { A: "x\ny", B: "fine" }, {})).toEqual({ B: "fine" });
+  });
+
+  it("are refused as a prompt answer, leaving the stored value", () => {
+    const record = { A: "stored" };
+    expect(applyAnswer(record, "A", "new\rvalue")).toBe(false);
+    expect(record).toEqual({ A: "stored" });
+    expect(applyAnswer(record, "A", "new")).toBe(true);
+    expect(record).toEqual({ A: "new" });
+  });
+
+  it("make an import partial, so the file is not offered for deletion", () => {
+    const { multiline } = mergeEnvFile({}, { MULTI: "a\nb" });
+    expect(importOutcome(multiline)).toEqual({ complete: false, pending: ["MULTI"], exitCode: 1 });
+  });
+});
+
+describe("unresolvedKeys", () => {
+  it("names file values that are not what ended up stored", () => {
+    const file = { SAME: "x", DIFF: "file", MISSING: "m", EMPTY: "", "bad-name": "v" };
+    expect(unresolvedKeys(file, { SAME: "x", DIFF: "stored" })).toEqual(["DIFF", "MISSING"]);
+  });
+
+  it("leaves out settings the user answered at a prompt", () => {
+    expect(unresolvedKeys({ TYPED: "file", CLEARED: "file" }, { TYPED: "typed" }, ["TYPED", "CLEARED"])).toEqual([]);
+  });
+
+  it("keeps the plain-text file when a stored value won over a different file value", () => {
+    const pending = unresolvedKeys({ RATE_LIMIT: "5" }, { RATE_LIMIT: "2" });
+    expect(importOutcome([], pending)).toEqual({ complete: false, pending: ["RATE_LIMIT"], exitCode: 0 });
   });
 });

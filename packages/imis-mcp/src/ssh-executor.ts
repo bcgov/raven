@@ -4,7 +4,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { userInfo } from "node:os";
 import { isIP } from "node:net";
 import type { SshResult } from "./types.js";
-import { wrapSshExecWithLimits, sshLimiterOpts, loadEnvVar, shellEscape, assertNoShellControlChars, hasShellControlChars, createHostVerifier, preferKnownHostKeyAlgorithms } from "@nrs/auth";
+import { wrapSshExecWithLimits, sshLimiterOpts, loadEnvVar, shellEscape, assertNoShellControlChars, hasShellControlChars, createHostVerifier, preferKnownHostKeyAlgorithms, credentialSetupHint } from "@nrs/auth";
 
 /** Read-only command allowlist — matches server-common.sh plus rpm and mount. */
 const ALLOWED_COMMANDS = new Set([
@@ -349,7 +349,7 @@ function getSshUser(): string {
  * Default is `password` — identical to behavior before SSH_KEY_PATH support
  * was added. Existing users see no change unless they opt in.
  *
- * `key` is opt-in via SSH_KEY_PATH in ~/.raven/.env. Misconfiguration
+ * `key` is opt-in via SSH_KEY_PATH in the RAVEN credential store. Misconfiguration
  * (path set but file missing) is surfaced as `error` rather than silently
  * falling back to password.
  */
@@ -390,7 +390,7 @@ export function getSshAuthMode(
       kind: "error",
       message:
         `SSH_KEY_PATH=${configuredKey} but that file does not exist. ` +
-        `Fix the path or unset SSH_KEY_PATH in ~/.raven/.env to use password auth.`,
+        `Fix the path or unset SSH_KEY_PATH in the RAVEN credential store to use password auth.`,
     };
   }
   if (!hostList) {
@@ -490,8 +490,8 @@ export function buildConnectOpts(
  * point. Replaces the previous expect-script-based implementation.
  *
  * Authentication:
- *   - Default: password auth via SERVER_A_PASSWORD (~/.raven/.env)
- *   - Opt-in: key-based auth via SSH_KEY_PATH (~/.raven/.env)
+ *   - Default: password auth via SERVER_A_PASSWORD (RAVEN credential store)
+ *   - Opt-in: key-based auth via SSH_KEY_PATH (RAVEN credential store)
  *
  * Sudo (when sudoUser is set) always uses SERVER_A_PASSWORD on stdin,
  * regardless of which SSH auth method was used.
@@ -551,14 +551,14 @@ async function sshExecRaw(
   if (authMode.kind === "password" && !password) {
     return {
       stdout: "",
-      stderr: "SERVER_A_PASSWORD not set. Add it to ~/.raven/.env.",
+      stderr: "SERVER_A_PASSWORD not set. " + credentialSetupHint(),
       exitCode: 1,
     };
   }
   if (sudoUser && !password) {
     return {
       stdout: "",
-      stderr: "SERVER_A_PASSWORD not set (required for sudo). Add it to ~/.raven/.env.",
+      stderr: "SERVER_A_PASSWORD not set (required for sudo). " + credentialSetupHint(),
       exitCode: 1,
     };
   }

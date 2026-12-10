@@ -64,7 +64,7 @@ graph TD
         ServerUI
         CLIs
         Auth[nrs-auth: sessions, PI scrubber, audit log, rate limits]
-        Store[(Keychain / DPAPI / ~/.raven/.env)]
+        Store[(Keychain / DPAPI)]
         Audit[(~/.raven/audit/*.jsonl)]
     end
 
@@ -238,14 +238,14 @@ This section defines the security posture, authentication/authorization model, c
 | **Identity Provider** | BC Gov SiteMinder with IDIR, reached through an interactive Playwright-driven browser login (`packages/auth/src/capture-script.ts`) |
 | **Authorization Model** | Delegated — RAVEN makes no authorization decision of its own. Every upstream call carries the operator's own identity, so the operator's existing entitlements are the authorization boundary |
 | **Token Format** | Opaque session cookie for SiteMinder; bearer or basic credentials for the token-based providers |
-| **Token Storage** | macOS Keychain or Windows DPAPI where available, otherwise `~/.raven/.env` and a session cache file written with mode 0600. The browser login also keeps a persistent Chromium profile (`~/.workflow-suite/browser-profile`) holding identity-provider session cookies |
+| **Token Storage** | macOS Keychain or Windows DPAPI (a plain-text `~/.raven/.env` is no longer read), and a session cache file written with mode 0600. The browser login also keeps a persistent Chromium profile (`~/.workflow-suite/browser-profile`) holding identity-provider session cookies |
 
 The delegated model is a deliberate and sound choice for a local tool: it makes privilege escalation through RAVEN impossible for upstream systems, because RAVEN never holds more authority than the person running it. The model has one gap. `packages/server-ui/src/server.ts` `createApp()` mounts fifteen routers with no authentication, authorization, origin, host, or CSRF middleware, so any local process — or any web page the operator visits, via cross-origin request or DNS rebinding — can reach configuration and log endpoints with the operator's full privilege. Authorization is not enforced separately from authentication at that boundary because neither is enforced at all.
 
 ### 6.2 Cryptographic Controls
 
 - **Secret Generation:** `crypto.randomBytes` is used for audit record identifiers in `packages/auth/src/audit-log.ts`. No use of `Math.random` for security-relevant values was found.
-- **Transience of Secrets:** Credentials are loaded into memory from Keychain, DPAPI, or `~/.raven/.env` and are not written back to disk in cleartext by the auth package. One exception exists outside it: `packages/pipeline/src/steps/create-pr.ts` writes a password-bearing URL into `.git/config` for the duration of a push and removes it in a `finally` block, so abnormal termination can leave it on disk.
+- **Transience of Secrets:** Credentials are loaded into memory from Keychain or DPAPI and are not written back to disk in cleartext by the auth package. One exception exists outside it: `packages/pipeline/src/steps/create-pr.ts` writes a password-bearing URL into `.git/config` for the duration of a push and removes it in a `finally` block, so abnormal termination can leave it on disk.
 - **Credential Storage:** RAVEN is a client and stores no user credential database, so no password hashing applies. Upstream credentials are stored by the platform keystore, not by RAVEN.
 - **Side-Channel Mitigation:** No constant-time comparison or uniform rejection delay was found. This is low-consequence here because RAVEN authenticates *to* remote services rather than validating inbound credentials — there is no attacker-controlled authentication endpoint to time.
 
@@ -264,7 +264,7 @@ The delegated model is a deliberate and sound choice for a local tool: it makes 
 
 | Data Category | Classification | Encryption at Rest | Encryption in Transit | Retention Policy |
 | :--- | :--- | :--- | :--- | :--- |
-| Upstream credentials and session cookies | Restricted | Yes — Keychain or DPAPI; `~/.raven/.env` fallback is plaintext at mode 0600 | TLS 1.2+ | Session cache expires after roughly 25 minutes; `.env` persists until edited |
+| Upstream credentials and session cookies | Restricted | Yes — Keychain or DPAPI; there is no plain-text fallback | TLS 1.2+ | Session cache expires after roughly 25 minutes; stored credentials persist until changed with the setup script |
 | Browser-login profile (identity-provider session cookies under `~/.workflow-suite/browser-profile`) | Restricted | No keychain protection on macOS and Linux (Playwright runs Chromium with a mock keychain); protected by directory mode 0700 or Windows user-profile permissions, and by disk encryption | TLS 1.2+ | Kept until the directory is deleted, which discards the local copy only: the sessions stay valid at the identity provider until they expire or are revoked |
 | Jira, Confluence and Bitbucket content (may contain incidental personal information) | Confidential | No — held in memory only | TLS 1.2+ | Not retained; discarded at process exit |
 | Application server logs retrieved over SSH | Confidential | No — streamed, no local temp file | SSH transport | Not retained |
@@ -367,7 +367,7 @@ There is no `/ready` readiness probe and no liveness probe in the conventional s
 | :--- | :--- |
 | **RTO (Recovery Time Objective)** | Not defined. Practically bounded by the time to re-clone the repository, run `npm install && npm run build`, and re-authenticate — on the order of minutes |
 | **RPO (Recovery Point Objective)** | Not defined. RAVEN is the system of record for nothing except its own audit log, so upstream data loss is not possible through RAVEN |
-| **Backup Strategy** | None implemented in-repo. Source is protected by the public GitHub remote; `~/.raven/audit/*.jsonl` and `~/.raven/.env` are **not** backed up by any mechanism in this repository |
+| **Backup Strategy** | None implemented in-repo. Source is protected by the public GitHub remote; `~/.raven/audit/*.jsonl` and the stored credentials are **not** backed up by any mechanism in this repository |
 | **Backup Frequency** | Not applicable — no backup job exists |
 | **Failover Mechanism** | None — a single local process per capability, restarted manually by the operator or MCP client |
 | **Graceful Degradation** | `CircuitBreaker` opens after repeated upstream failure and `TokenBucket` throttles before limits are hit (`packages/auth/src/rate-limit.ts`); SSH and API failures return explicit errors rather than silently degrading; the background collector is disabled by default so a fresh start generates no unintended SSH traffic |
