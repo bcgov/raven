@@ -10,7 +10,7 @@
  */
 import type { Response } from "express";
 import { createTransport, type Transporter } from "nodemailer";
-import { loadEnvVar } from "@nrs/auth";
+import { loadEnvVar, credentialSetupHint } from "@nrs/auth";
 import { runDashboard, getJvmHeap } from "@nrs/server-mcp/client";
 import { getServerConfig } from "./server-config.js";
 import {
@@ -387,7 +387,7 @@ export async function sendTestEmail(
 ): Promise<{ ok: boolean; error?: string }> {
   const transport = getSmtpTransport();
   if (!transport) {
-    return { ok: false, error: "SMTP not configured. Add SMTP_HOST to ~/.raven/.env." };
+    return { ok: false, error: "SMTP not configured: SMTP_HOST is not set. " + credentialSetupHint() };
   }
 
   try {

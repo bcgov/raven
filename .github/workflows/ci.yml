@@ -48,3 +48,34 @@ jobs:
         # dist/ is already built by the Build step above, so call the generator
         # directly — `npm run gen-inventory:check` would rebuild redundantly.
         run: node scripts/gen-inventory.mjs --check
+
+  windows-credentials:
+    # The Windows credential store has no plain-text fallback, and the job
+    # above runs on Linux only. This job runs the Windows setup script and
+    # the loader's decrypt call under Windows PowerShell 5.1 with real DPAPI,
+    # a scratch home directory and fake values.
+    name: Windows credential store
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --engine-strict
+
+      - name: Build the auth package
+        run: npx tsc --build packages/auth
+
+      - name: Check the setup script and the loader
+        # `powershell` is Windows PowerShell 5.1, the version users have;
+        # `pwsh` (7.x) would not prove the script works for them.
+        shell: powershell
+        run: .\scripts\ci\check-windows-credentials.ps1

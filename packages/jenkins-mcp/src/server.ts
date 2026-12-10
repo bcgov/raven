@@ -7,6 +7,7 @@ import {
   isLoginRedirect,
   PiScrubber,
   authCliPath,
+  credentialSetupHint,
 } from "@nrs/auth";
 import type { AuthenticatedFetch } from "@nrs/auth";
 import { JenkinsClient, normalizeJenkinsBaseUrl } from "./jenkins-client.js";
@@ -26,7 +27,7 @@ const WORKAROUND_NOTE = process.env["RAVEN_FLAG_WORKAROUNDS"]
 function configuredBaseUrl(): string {
   const baseUrl = process.env["JENKINS_URL"] ?? process.env["JENKINS_BASE_URL"];
   if (!baseUrl) {
-    throw new Error("JENKINS_URL or JENKINS_BASE_URL is not set. Add the Jenkins base URL to ~/.raven/.env.");
+    throw new Error("JENKINS_URL or JENKINS_BASE_URL is not set. " + credentialSetupHint());
   }
   return normalizeJenkinsBaseUrl(baseUrl);
 }

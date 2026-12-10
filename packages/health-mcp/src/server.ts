@@ -528,7 +528,7 @@ export function createHealthServer(): McpServer {
       version: "0.1.0",
     },
     {
-      instructions: `You have access to read-only project health analysis tools that compute derived metrics from Jira, Confluence, and Bitbucket data. All access is READ-ONLY — never attempt to create, modify, or delete any resources. Keep API calls to a minimum. Call a tool once, then summarize the results for the user — never call the same tool twice with the same arguments. Never guess or fabricate project keys. If a tool returns an error, explain it clearly and suggest next steps. If you encounter authentication errors (401 Unauthorized), inform the user they need to check their ATLASSIAN_BASE_URL, ATLASSIAN_EMAIL, and ATLASSIAN_PASSWORD in ~/.raven/.env.${WORKAROUND_NOTE}`,
+      instructions: `You have access to read-only project health analysis tools that compute derived metrics from Jira, Confluence, and Bitbucket data. All access is READ-ONLY — never attempt to create, modify, or delete any resources. Keep API calls to a minimum. Call a tool once, then summarize the results for the user — never call the same tool twice with the same arguments. Never guess or fabricate project keys. If a tool returns an error, explain it clearly and suggest next steps. If you encounter authentication errors (401 Unauthorized), inform the user they need to check their ATLASSIAN_BASE_URL, ATLASSIAN_EMAIL, and ATLASSIAN_PASSWORD in the RAVEN credential store.${WORKAROUND_NOTE}`,
     }
   );
 

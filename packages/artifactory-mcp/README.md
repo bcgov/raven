@@ -4,7 +4,7 @@ Generic JFrog Artifactory tools for Raven. The implementation is verified agains
 
 ## Configuration
 
-Set dedicated credentials in `~/.raven/.env`:
+Store dedicated credentials with the RAVEN setup-credentials script:
 
 ```env
 ARTIFACTORY_URL=<internal Artifactory HTTPS base URL>

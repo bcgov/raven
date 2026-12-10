@@ -114,7 +114,7 @@ async function createAuthFetch(): Promise<{ authFetch: AuthenticatedFetch; jiraU
   } catch (err) {
     throw new JiraAuthError(
       'No Jira credentials available. For Basic Auth set ATLASSIAN_EMAIL, ' +
-      'ATLASSIAN_PASSWORD, AND ATLASSIAN_BASE_URL in ~/.raven/.env (all ' +
+      'ATLASSIAN_PASSWORD, AND ATLASSIAN_BASE_URL in the RAVEN credential store (all ' +
       'three are required — base URL points at the BWA host that accepts ' +
       'Basic Auth). Otherwise authenticate via SMSESSION: ' +
       `node ${authCliPath}. Underlying error: ${(err as Error).message}`,
@@ -137,7 +137,7 @@ async function validateCredentials(authFetch: AuthenticatedFetch, jiraUrl: strin
     throw new Error(`Jira unreachable (${(err as Error).message}). Check VPN and network.`);
   }
   if (res.status === 401 || res.status === 403) {
-    throw new JiraAuthError(`Jira authentication failed (${res.status}). Check credentials in ~/.raven/.env.`);
+    throw new JiraAuthError(`Jira authentication failed (${res.status}). Check credentials in the RAVEN credential store.`);
   }
   if (!res.ok) {
     // 5xx, etc. — Jira responded but not happily; not an auth issue.

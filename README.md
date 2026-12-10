@@ -34,7 +34,7 @@ RAVEN gives your local LLM direct access to our Atlassian tools via [MCP (Model 
 | **Bug Classifier** | Cluster Jira bugs by shared root cause across projects |
 | **Jarvis** | Query the central Jarvis application inventory (dynamic proxy to a BC Gov API) |
 
-See **[`docs/TOOL_INVENTORY.md`](docs/TOOL_INVENTORY.md)** for the complete tool catalog, per-server counts, and the read/write split. The Atlassian-backed servers (Jira, Confluence, Bitbucket, Assets, Overview, Health, Bug Classifier) share a single authentication session — log in once, use everywhere. Server Monitor, IMIS, Azure DevOps, Jarvis, Sonar, Jenkins, Artifactory, RFC Buddy, SharePoint, and GitHub authenticate separately via credentials in `~/.raven/.env`.
+See **[`docs/TOOL_INVENTORY.md`](docs/TOOL_INVENTORY.md)** for the complete tool catalog, per-server counts, and the read/write split. The Atlassian-backed servers (Jira, Confluence, Bitbucket, Assets, Overview, Health, Bug Classifier) share a single authentication session — log in once, use everywhere. Server Monitor, IMIS, Azure DevOps, Jarvis, Sonar, Jenkins, Artifactory, RFC Buddy, SharePoint, and GitHub authenticate separately via credentials in the same credential store.
 
 **Release paperwork (RFCs and RFDs):** there is no separate RFC/RFD server. The Jira tools create the tickets and book deployment slots. Ask for it with `/rfd`: the Claude Code skill in [`.claude/skills/rfd/`](.claude/skills/rfd/SKILL.md) or the VS Code Copilot prompt in [`.github/prompts/rfd.prompt.md`](.github/prompts/rfd.prompt.md). Both follow the [RFC/RFD playbook](docs/RFD_PLAYBOOK.md). RFC Buddy is a separate tool for searching RFC schedules.
 
@@ -113,26 +113,39 @@ npm run build
 
 ### 2. Configure Authentication
 
-Copy the environment template and fill in your credentials:
+RAVEN keeps its settings and credentials in your operating system's credential store: the login keychain on macOS, a DPAPI-encrypted file on Windows. Run the setup script and answer the prompts. Leave a prompt blank to skip it.
 
 ```bash
-mkdir -p ~/.raven && chmod 700 ~/.raven
-cp .env.example ~/.raven/.env
-chmod 600 ~/.raven/.env
+# macOS
+node scripts/setup-credentials-mac.mjs
 ```
 
-Then edit `~/.raven/.env` with your values:
-
-```env
-ATLASSIAN_BASE_URL=<base url including https>
-ATLASSIAN_EMAIL=<your gov.bc.ca email>
-ATLASSIAN_PASSWORD=<your IDIR password>
-RAVEN_SCRUB_PI=true
+```powershell
+# Windows
+powershell -ExecutionPolicy Bypass -File scripts\setup-credentials.ps1
 ```
 
-> **Special characters in values:** if a value contains `#` (or starts/ends with a quote character), wrap the whole value in double quotes — for example `ATLASSIAN_PASSWORD="p@ss#word"`. An unquoted `#` starts a comment and silently truncates the value, which breaks authentication. Quoted and unquoted values are both accepted everywhere.
+Both scripts are included under `scripts/` in platform release bundles. Press Enter to keep a stored value, or type `:clear` at its prompt (including secret prompts) to erase it. Atlassian fields are optional.
 
-> **OS-encrypted storage:** instead of the plain-text file, an interactive setup script can store credentials OS-encrypted — `scripts/setup-credentials.ps1` on Windows (DPAPI) or `scripts/setup-credentials-mac.mjs` on macOS (login keychain). Both scripts are included under `scripts/` in platform release bundles. Press Enter to keep a stored value, or type `:clear` at its prompt (including secret prompts) to erase it. Atlassian fields are optional. Remove an erased value from `~/.raven/.env` too if it exists there; the plain-text file remains a fallback.
+| To | macOS | Windows |
+|----|-------|---------|
+| List what is stored, values masked | `--verify` | `-Verify` |
+| Store one setting that has no prompt | `--set NAME` | `-Set NAME` |
+| Remove one setting | `--unset NAME` | `-Unset NAME` |
+| Import a plain-text `.env` file | `--import-env [file]` | `-ImportEnv [-EnvFile file]` |
+| Remove everything stored | `--clear` | delete `~/.raven/.env.dpapi` |
+
+The setting names are listed in [`.env.example`](.env.example). An environment variable of the same name always wins over the stored value. Values are prompted, never passed on the command line.
+
+> **Upgrading from `~/.raven/.env`:** RAVEN no longer reads that file on any platform. Run the setup script once with `--import-env` (macOS) or `-ImportEnv` (Windows), check the result with `--verify` or `-Verify`, then delete the file. Until you do, each server prints a reminder on startup and reports its credentials as missing. If the import says it skipped a value, keep the file until you have stored that value with `--set NAME` or `-Set NAME`. A value that contains a line break is never stored.
+
+> **macOS, large records:** the keychain holds about 3 KB of settings per item, so a larger record is kept in several items under the same service name. Use `--clear` to remove them all. RAVEN builds older than this change cannot read a record stored in several items.
+
+> **Windows, unreadable store:** the DPAPI file can only be decrypted by the Windows account that wrote it, on the same machine. If the setup script finds a stored value it cannot decrypt, `-ImportEnv`, `-Set` and `-Unset` stop and leave the file unchanged. To replace the file, run the script with no arguments and answer `yes` to the overwrite question.
+
+> **Linux:** there is no credential-store integration. Provide the settings as environment variables. A `~/.raven/.env` file is no longer read.
+
+In the rest of this document, a block of `NAME=value` lines lists settings to store this way; it is not a file to create.
 
 Optional Jira setting for Epic Link writes:
 
@@ -271,7 +284,7 @@ Log in once with a browser flow that captures the SharePoint FedAuth/rtFa sessio
 npx raven-auth --sharepoint
 ```
 
-Add `--force` to ignore the cached pair and log in again. The session is cached and reused across tool calls until `SHAREPOINT_SESSION_TTL` expires, then it re-prompts. If you already hold valid cookie values (e.g. from another tool), you can skip the browser login entirely by setting `SPO_FEDAUTH` and `SPO_RTFA` directly in `~/.raven/.env` instead.
+Add `--force` to ignore the cached pair and log in again. The session is cached and reused across tool calls until `SHAREPOINT_SESSION_TTL` expires, then it re-prompts. If you already hold valid cookie values (e.g. from another tool), you can skip the browser login entirely by setting `SPO_FEDAUTH` and `SPO_RTFA` as environment variables instead.
 
 When using Jira MCP tools, both `create_issue` and `update_issue` accept an optional `epicKey` parameter to set Epic Link.
 
@@ -354,11 +367,11 @@ Copy this MCP configuration into your client (see [Choosing a Client](#choosing-
 }
 ```
 
-**Important:** Replace `/path/to/raven` with your actual clone path (e.g., `~/Projects/raven`). Credentials and settings (including PI scrubbing) are loaded from `~/.raven/.env` — they do not belong in this config file.
+**Important:** Replace `/path/to/raven` with your actual clone path (e.g., `~/Projects/raven`). Credentials and settings (including PI scrubbing) are loaded from the credential store described in [Configure Authentication](#2-configure-authentication) — they do not belong in this config file.
 
 ### 4. Configure Server Monitoring (Optional)
 
-The Server Monitor MCP requires two things: a `servers.conf` file listing the servers it can connect to, and SSH credentials in `~/.raven/.env`.
+The Server Monitor MCP requires two things: a `servers.conf` file listing the servers it can connect to, and SSH credentials in the credential store.
 
 #### 4a. Create `~/bin/servers.conf`
 
@@ -376,17 +389,17 @@ name|hostname|ssh_user|sudo_user|role|description
 
 See [`servers.conf.example`](servers.conf.example) in the repo root for the full format reference including optional `apps_base` and `logs_base` fields.
 
-> **Custom location:** If you prefer to keep `servers.conf` somewhere other than `~/bin/`, set `SERVER_TOOLS_BIN=/path/to/dir` in `~/.raven/.env`.
+> **Custom location:** If you prefer to keep `servers.conf` somewhere other than `~/bin/`, store `SERVER_TOOLS_BIN=/path/to/dir` with the setup script (`--set SERVER_TOOLS_BIN`).
 
-#### 4b. Add SSH credentials to `~/.raven/.env`
+#### 4b. Add SSH credentials
 
 ```env
 SERVER_A_PASSWORD=<your _A account password>
 ```
 
-**Note:** Quote the password if it contains `#` or other special characters. Server Monitor requires VPN connectivity to the BC Gov network.
+The setup script prompts for this value. Server Monitor requires VPN connectivity to the BC Gov network.
 
-The `ssh_user` (your `_A` account) is read directly from `servers.conf` — you do not need to set it separately in `.env`.
+The `ssh_user` (your `_A` account) is read directly from `servers.conf` — you do not need to store it separately.
 
 #### 4c. Optional: SSH key authentication (per-host opt-in)
 
@@ -431,11 +444,11 @@ The IMIS MCP server reads from a local CSV export of the IMIS server database. T
 2. Place it at `~/.raven/imis-servers.csv`
 
 ```bash
-# Or set a custom path via environment variable in ~/.raven/.env:
+# Or store a custom path (setup script, --set IMIS_CSV_PATH):
 IMIS_CSV_PATH=/path/to/your/imis-export.csv
 ```
 
-The three discovery tools (`search_servers`, `get_server`, `server_stats`) read from this CSV locally — no network required. The three SSH tools (`list_server_apps`, `explore_server`, `read_server_file`) connect to servers directly and require VPN access plus `SERVER_A_PASSWORD` in `~/.raven/.env`.
+The three discovery tools (`search_servers`, `get_server`, `server_stats`) read from this CSV locally — no network required. The three SSH tools (`list_server_apps`, `explore_server`, `read_server_file`) connect to servers directly and require VPN access plus `SERVER_A_PASSWORD` in the credential store.
 
 ### 6. Verify It Works
 
@@ -446,7 +459,7 @@ Test a single server to confirm authentication is working:
 echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | node packages/jira-mcp/dist/index.js
 ```
 
-If you see a JSON response listing available tools, you're good. If you get a 401 error, double-check `ATLASSIAN_BASE_URL`, `ATLASSIAN_EMAIL`, and `ATLASSIAN_PASSWORD` in `~/.raven/.env`.
+If you see a JSON response listing available tools, you're good. If you get a 401 error, double-check `ATLASSIAN_BASE_URL`, `ATLASSIAN_EMAIL`, and `ATLASSIAN_PASSWORD` with the setup script's `--verify` (macOS) or `-Verify` (Windows).
 
 Then try a real query in your LLM client:
 > Search Jira for the 5 most recently updated tickets in project DEMO
@@ -651,7 +664,7 @@ RAVEN supports two auth methods. Basic Auth is recommended.
 
 Uses HTTP Basic Auth via an internal URL that bypasses SiteMinder. No browser, no session expiry, no Playwright dependency.
 
-Create `~/.raven/.env` with these three variables:
+Store these settings with the setup script (see [Configure Authentication](#2-configure-authentication)):
 
 | Variable | Description | Example |
 |----------|-------------|---------|
@@ -660,9 +673,9 @@ Create `~/.raven/.env` with these three variables:
 | `ATLASSIAN_PASSWORD` | IDIR password | (keep secret) |
 | `RAVEN_SCRUB_PI` | Anonymize names before they reach the LLM | `true` |
 
-Each MCP server loads this file at startup via `dotenv`. Credentials are injected into the server process only — they are never exposed to the LLM client.
+Each MCP server loads the credential store at startup. Credentials are injected into the server process only — they are never exposed to the LLM client.
 
-**Security:** Never commit credentials to git. The `~/.raven/` directory should be `chmod 700` and the `.env` file `chmod 600`. RAVEN never logs `ATLASSIAN_PASSWORD`. It is sent only to the Atlassian host you configure (`ATLASSIAN_BASE_URL`), as the Basic Auth header, and, when browser autofill is enabled, typed into the identity provider's own login page (see below).
+**Security:** Never commit credentials to git. The `~/.raven/` directory should be `chmod 700`. RAVEN no longer reads a plain-text `~/.raven/.env`; delete it once its settings are imported. RAVEN never logs `ATLASSIAN_PASSWORD`. It is sent only to the Atlassian host you configure (`ATLASSIAN_BASE_URL`), as the Basic Auth header, and, when browser autofill is enabled, typed into the identity provider's own login page (see below).
 
 ### SMSESSION Cookie (Fallback)
 
@@ -848,20 +861,20 @@ npm run clean
 
 - **All data stays local.** No Atlassian data is sent to external LLM providers.
 - **FOIPPA compliant.** Personal information from Jira/Confluence is processed locally only.
-- **PI scrubbing.** Enabled by default for Raven-owned servers that use `PiScrubber`; set `RAVEN_SCRUB_PI=false` in `~/.raven/.env` to disable it for those servers. The Jarvis proxy and hosted Sysdig Secure return responses without Raven PI scrubbing; this setting does not control them.
+- **PI scrubbing.** Enabled by default for Raven-owned servers that use `PiScrubber`; store `RAVEN_SCRUB_PI=false` (setup script, `--set RAVEN_SCRUB_PI`) to disable it for those servers. The Jarvis proxy and hosted Sysdig Secure return responses without Raven PI scrubbing; this setting does not control them.
 - **Your IDIR credentials.** RAVEN authenticates as you — it sees exactly what you can see, nothing more.
-- **No secrets in code.** Credentials are loaded from `~/.raven/.env` at server startup — never passed through MCP client configs, never exposed to the LLM, never logged or stored in the repo.
+- **No secrets in code or plain-text files.** Credentials are loaded from the OS credential store (macOS keychain, Windows DPAPI) at server startup — never passed through MCP client configs, never exposed to the LLM, never logged or stored in the repo.
 
 ## Troubleshooting
 
 ### Authentication errors (401 or "No valid SMSESSION found")
-Check `~/.raven/.env` has the correct `ATLASSIAN_BASE_URL`, `ATLASSIAN_EMAIL`, and `ATLASSIAN_PASSWORD` values. Ensure the URL includes `https://`. Or run `node packages/auth/dist/cli.js` for SMSESSION fallback (expires after 25 minutes).
+Check that the credential store has the correct `ATLASSIAN_BASE_URL`, `ATLASSIAN_EMAIL`, and `ATLASSIAN_PASSWORD` values (setup script, `--verify` on macOS or `-Verify` on Windows). If you still have a `~/.raven/.env`, it is no longer read; import it with `--import-env` or `-ImportEnv`. Ensure the URL includes `https://`. Or run `node packages/auth/dist/cli.js` for SMSESSION fallback (expires after 25 minutes).
 
 ### Model describes tools instead of calling them
 Your LLM doesn't support tool calling. Switch to **Qwen 2.5 14B** or **Llama 3.1 8B**. See [Recommended Models](#recommended-models).
 
 ### Server Monitor MCP fails to start ("No servers configured")
-The `server-mcp` reads `~/bin/servers.conf` at startup and refuses to start if it finds no entries. Create the file using the format described in [Configure Server Monitoring](#4-configure-server-monitoring-optional). If your file lives elsewhere, set `SERVER_TOOLS_BIN=/path/to/dir` in `~/.raven/.env`.
+The `server-mcp` reads `~/bin/servers.conf` at startup and refuses to start if it finds no entries. Create the file using the format described in [Configure Server Monitoring](#4-configure-server-monitoring-optional). If your file lives elsewhere, store `SERVER_TOOLS_BIN=/path/to/dir` with the setup script (`--set SERVER_TOOLS_BIN`).
 
 ### MCP server not loading in client
 1. Verify the server works: `echo '{}' | node packages/jira-mcp/dist/index.js` (should not crash, run from `raven/` dir)

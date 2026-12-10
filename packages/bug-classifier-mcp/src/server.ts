@@ -75,7 +75,7 @@ export function createBugClassifierServer(): McpServer {
       version: "0.1.0",
     },
     {
-      instructions: "Bug pattern classifier that groups Jira bug tickets by shared root cause using multi-signal analysis (text similarity, error patterns, component/label overlap, affected area keywords, temporal proximity). Use classify_bugs to analyze projects. The tool fetches tickets from Jira (cached 24h), scores all pairs, and clusters related bugs. Results include probable cause, suggested action, and confidence level for each cluster. Authentication: Basic Auth requires ATLASSIAN_EMAIL + ATLASSIAN_PASSWORD + ATLASSIAN_BASE_URL all three set in ~/.raven/.env (the BWA host pointed at by ATLASSIAN_BASE_URL is what accepts Basic Auth). If any of those is missing, falls back to SiteMinder/SMSESSION — same flow as jira-mcp / assets-mcp." + WORKAROUND_NOTE,
+      instructions: "Bug pattern classifier that groups Jira bug tickets by shared root cause using multi-signal analysis (text similarity, error patterns, component/label overlap, affected area keywords, temporal proximity). Use classify_bugs to analyze projects. The tool fetches tickets from Jira (cached 24h), scores all pairs, and clusters related bugs. Results include probable cause, suggested action, and confidence level for each cluster. Authentication: Basic Auth requires ATLASSIAN_EMAIL + ATLASSIAN_PASSWORD + ATLASSIAN_BASE_URL all three set in the RAVEN credential store (the BWA host pointed at by ATLASSIAN_BASE_URL is what accepts Basic Auth). If any of those is missing, falls back to SiteMinder/SMSESSION — same flow as jira-mcp / assets-mcp." + WORKAROUND_NOTE,
     }
   );
 

@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { createBasicAuthFetch, PiScrubber } from "@nrs/auth";
+import { createBasicAuthFetch, PiScrubber, credentialSetupHint } from "@nrs/auth";
 import {
   ARTIFACTORY_PROPERTY_KEY,
   ARTIFACTORY_REPOSITORY_KEY,
@@ -64,7 +64,7 @@ export function configuredArtifactoryCredentials(
 
 function configuredBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
   const value = env["ARTIFACTORY_URL"];
-  if (!value) throw new Error("ARTIFACTORY_URL is not set. Add it to ~/.raven/.env.");
+  if (!value) throw new Error("ARTIFACTORY_URL is not set. " + credentialSetupHint());
   return normalizeArtifactoryBaseUrl(value);
 }
 
@@ -287,7 +287,7 @@ export function createArtifactoryServer(clientOverride?: ArtifactoryClient): Mcp
     if (!client) {
       const credentials = configuredArtifactoryCredentials();
       if (!credentials) {
-        throw new Error("ARTIFACTORY_EMAIL and ARTIFACTORY_PASSWORD are required in ~/.raven/.env; Atlassian credentials are not reused implicitly.");
+        throw new Error("ARTIFACTORY_EMAIL and ARTIFACTORY_PASSWORD are required in the RAVEN credential store; Atlassian credentials are not reused implicitly.");
       }
       const baseUrl = configuredBaseUrl();
       client = new ArtifactoryClient(createBasicAuthFetch(credentials.email, credentials.password), baseUrl, {

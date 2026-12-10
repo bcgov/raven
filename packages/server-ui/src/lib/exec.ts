@@ -9,7 +9,7 @@ import { exec } from "node:child_process";
 import { promisify } from "node:util";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { loadEnvVar, shellEscape } from "@nrs/auth";
+import { loadEnvVar, shellEscape, credentialSetupHint } from "@nrs/auth";
 import { logger } from "./logger.js";
 
 const execAsync = promisify(exec);
@@ -52,7 +52,7 @@ export async function execServerTool(
     logger.error("SERVER_A_PASSWORD not set", { script });
     return {
       stdout: "",
-      stderr: "SERVER_A_PASSWORD not set. Add it to ~/.raven/.env.",
+      stderr: "SERVER_A_PASSWORD not set. " + credentialSetupHint(),
       exitCode: 1,
     };
   }

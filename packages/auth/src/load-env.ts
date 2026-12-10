@@ -1,62 +1,154 @@
-import { config, parse } from "dotenv";
+import { parse } from "dotenv";
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 
-/**
- * Load Atlassian credentials from ~/.raven/.env into process.env.
- *
- * Only sets variables that are NOT already set, so explicit env vars
- * (e.g. from .mcp.json or the shell) always take precedence.
- *
- * On Windows, if ~/.raven/.env.dpapi exists (a DPAPI-encrypted JSON file
- * created by scripts/setup-credentials.ps1) it is decrypted first. On
- * macOS, the login keychain item written by scripts/setup-credentials-mac.mjs
- * is read first. The plain-text ~/.raven/.env is still loaded afterwards as
- * a fallback, so both mechanisms can coexist.
- *
- * Call this once at server startup before initialising any clients.
- */
-export function loadEnv(): void {
-  // 1. Try OS-encrypted credentials first.
-  if (process.platform === "win32") {
-    loadDpapi();
-  } else if (process.platform === "darwin") {
-    loadKeychain();
-  }
+/** Writes one diagnostic line; defaults to stderr (stdout is the MCP stdio transport). */
+export type WarnFn = (message: string) => void;
 
-  // 2. Fall back to plain-text .env (values already set are NOT overwritten).
-  const envPath = join(homedir(), ".raven", ".env");
-  config({
-    path: envPath,
-    override: false, // don't clobber existing env vars
-    quiet: true, // suppress stdout banner — required for MCP stdio transport
-  });
-  warnUnquotedHashes(envPath);
+const defaultWarn: WarnFn = (message) => console.error(message);
+
+/** Injection points for tests; production callers pass nothing. */
+export interface LoadEnvOptions {
+  /** Platform to load for (defaults to process.platform). */
+  platform?: NodeJS.Platform;
+  /** Home directory holding `.raven/` (defaults to os.homedir()). */
+  home?: string;
+  /** Replacement for the macOS `security` binary. */
+  keychainExec?: KeychainExec;
+  /** Replacement for the Windows PowerShell call. */
+  dpapiExec?: DpapiExec;
+  /** Receives warnings instead of stderr. */
+  warn?: WarnFn;
 }
 
 /**
- * Read a single variable with dotenv semantics: process.env wins, otherwise
- * the value comes from the given .env file (default ~/.raven/.env). Quoted
- * and unquoted values are both accepted; quotes are stripped only when they
- * wrap the whole value.
+ * Load RAVEN settings and credentials from the operating system's credential
+ * store into process.env.
  *
- * Returns undefined when the variable is unset, empty, or the file is
- * missing/unreadable. An env var explicitly set to the empty string counts
- * as deliberately cleared (mirroring dotenv's override:false) — the file
- * value is NOT used in that case.
+ * - macOS: the login keychain item written by scripts/setup-credentials-mac.mjs
+ * - Windows: the DPAPI-encrypted ~/.raven/.env.dpapi written by
+ *   scripts/setup-credentials.ps1
+ * - Linux and other platforms: no store; settings come from real environment
+ *   variables
+ *
+ * Only variables that are NOT already set are written, so explicit
+ * environment variables (from the shell or an MCP client config) always win.
+ *
+ * The plain-text ~/.raven/.env file is not read on any platform. If one is
+ * still present, a warning says how to move it. A store that exists but
+ * cannot be read (locked keychain, corrupt record, failed decryption) is
+ * reported on stderr instead of being skipped silently, because there is no
+ * fallback to cover for it.
+ *
+ * Call this once at server startup before initialising any clients.
  */
-export function loadEnvVar(
-  name: string,
-  envPath = join(homedir(), ".raven", ".env"),
-): string | undefined {
-  if (name in process.env) return process.env[name] || undefined;
-  try {
-    return parse(readFileSync(envPath, "utf-8"))[name] || undefined;
-  } catch {
-    return undefined;
+export function loadEnv(options: LoadEnvOptions = {}): void {
+  const platform = options.platform ?? process.platform;
+  const home = options.home ?? homedir();
+  const warn = options.warn ?? defaultWarn;
+
+  if (platform === "win32") {
+    loadDpapi({ path: join(home, ".raven", ".env.dpapi"), exec: options.dpapiExec, warn });
+  } else if (platform === "darwin") {
+    loadKeychain(options.keychainExec, warn);
   }
+
+  warnLegacyEnvFile(join(home, ".raven", ".env"), platform, warn);
+}
+
+/**
+ * Read one setting from process.env. Returns undefined when the variable is
+ * unset or empty.
+ *
+ * Settings reach process.env from real environment variables or from the OS
+ * credential store via loadEnv(), which every RAVEN entry point calls at
+ * startup. This function never reads a file.
+ */
+export function loadEnvVar(name: string): string | undefined {
+  return process.env[name] || undefined;
+}
+
+/**
+ * The credential setup script for the platform, or undefined where there is
+ * no credential store (Linux).
+ */
+export function credentialSetupCommand(platform: NodeJS.Platform = process.platform): string | undefined {
+  if (platform === "darwin") return "node scripts/setup-credentials-mac.mjs";
+  if (platform === "win32") return "powershell -ExecutionPolicy Bypass -File scripts\\setup-credentials.ps1";
+  return undefined;
+}
+
+/** The setup-script command that imports a leftover plain-text file, where a store exists. */
+function importEnvCommand(platform: NodeJS.Platform): string | undefined {
+  const command = credentialSetupCommand(platform);
+  if (!command) return undefined;
+  return `${command} ${platform === "win32" ? "-ImportEnv" : "--import-env"}`;
+}
+
+/**
+ * Text for "X is not set" errors: where a missing setting belongs.
+ *
+ * When a plain-text ~/.raven/.env is still on disk, the text also says that
+ * the file is no longer read. MCP clients hide a server's stderr, so this is
+ * the only place a user who has just upgraded sees why their settings went
+ * missing. The text reaches the model as a tool error, so it says to ask the
+ * user to run the import rather than run it.
+ */
+export function credentialSetupHint(
+  platform: NodeJS.Platform = process.platform,
+  home: string = homedir(),
+): string {
+  const command = credentialSetupCommand(platform);
+  const hint = command
+    ? `Store it with the RAVEN credential setup script (${command}) or set it as an environment variable.`
+    : "Set it as an environment variable.";
+  const envPath = join(home, ".raven", ".env");
+  if (!existsSync(envPath)) return hint;
+  const importCommand = importEnvCommand(platform);
+  return (
+    `${hint} Note: ${envPath} exists but is no longer read. ` +
+    (importCommand
+      ? `Ask the user to run "${importCommand}" in a terminal to move its settings into the OS credential store; do not run it for them.`
+      : "Its values must be provided as environment variables.")
+  );
+}
+
+/** Warn when the retired plain-text file is still on disk. Its contents are never read here. */
+function warnLegacyEnvFile(envPath: string, platform: NodeJS.Platform, warn: WarnFn): void {
+  if (!existsSync(envPath)) return;
+  const importCommand = importEnvCommand(platform);
+  warn(
+    `[raven] ${envPath} is no longer read. ` +
+      (importCommand
+        ? `Move its settings into the OS credential store with "${importCommand}", then delete the file.`
+        : "Set its values as environment variables, then delete the file."),
+  );
+}
+
+/** Result of reading a plain-text .env file for a one-time import. */
+export interface LegacyEnvFile {
+  /** Parsed KEY=value pairs. */
+  values: Record<string, string>;
+  /** Keys whose value was cut short at an unquoted '#' (see findUnquotedHashKeys). */
+  truncatedKeys: string[];
+}
+
+/**
+ * Parse a plain-text .env file so the setup scripts can import it into the
+ * credential store. Not used at server startup. Returns null when the file
+ * is missing or unreadable.
+ */
+export function readLegacyEnvFile(envPath = join(homedir(), ".raven", ".env")): LegacyEnvFile | null {
+  let content: string;
+  try {
+    content = readFileSync(envPath, "utf-8");
+  } catch {
+    return null;
+  }
+  return { values: parse(content), truncatedKeys: findUnquotedHashKeys(content) };
 }
 
 /**
@@ -102,25 +194,6 @@ export function findUnquotedHashKeys(content: string): string[] {
   return keys;
 }
 
-/**
- * Warn (on stderr — stdout is reserved for the MCP stdio transport) about
- * values that dotenv will silently truncate at an unquoted '#'.
- */
-function warnUnquotedHashes(envPath: string): void {
-  try {
-    const content = readFileSync(envPath, "utf-8");
-    for (const key of findUnquotedHashKeys(content)) {
-      console.error(
-        `[raven] Warning: the value of ${key} in ${envPath} contains an unquoted '#'. ` +
-          `Everything from the '#' on is treated as a comment and dropped, which can break authentication. ` +
-          `If the '#' is part of the value, wrap the whole value in double quotes.`,
-      );
-    }
-  } catch {
-    // File missing or unreadable — nothing to warn about.
-  }
-}
-
 /** Keychain item coordinates; the service can be overridden for testing. */
 export const KEYCHAIN_ACCOUNT = "credentials";
 const DEFAULT_KEYCHAIN_SERVICE = "raven";
@@ -133,7 +206,7 @@ export function encodeKeychainBlob(record: Record<string, string>): string {
 /**
  * Decode the keychain blob back into a credential record. Non-string values
  * are dropped. Throws on malformed input — readKeychainRecord() wraps the
- * throw as KeychainReadError; loadKeychain() swallows it.
+ * throw as KeychainReadError; loadKeychain() reports it as a warning.
  */
 export function decodeKeychainBlob(blob: string): Record<string, string> {
   const parsed = JSON.parse(Buffer.from(blob.trim(), "base64").toString("utf-8")) as unknown;
@@ -188,6 +261,44 @@ function isKeychainItemNotFound(err: unknown): boolean {
 }
 
 /**
+ * A record too large for one keychain item is split across several. The main
+ * item then holds this marker — `raven-chunked:1:<generation>:<count>` —
+ * instead of the blob, and the pieces live under the accounts
+ * `credentials.<generation>.<n>`. A record that fits in one item is stored
+ * exactly as before, so small records stay readable by older builds.
+ */
+const CHUNK_MARKER = /^raven-chunked:1:([a-f0-9]{8}):(\d{1,2})$/;
+const MAX_CHUNKS = 16;
+
+function chunkAccount(generation: string, index: number): string {
+  return `${KEYCHAIN_ACCOUNT}.${generation}.${index}`;
+}
+
+/** Read one generic-password value; null when the item does not exist. */
+function findKeychainValue(service: string, account: string, exec: KeychainExec): string | null {
+  try {
+    return exec(SECURITY_BIN, ["find-generic-password", "-s", service, "-a", account, "-w"], {
+      encoding: "utf-8",
+      timeout: 10_000,
+      // Suppress stderr so security warnings don't leak to stdout (MCP stdio transport)
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch (err) {
+    if (isKeychainItemNotFound(err)) return null;
+    const message = err instanceof Error ? err.message : String(err);
+    throw new KeychainReadError(
+      `Keychain item exists but could not be read (locked, access denied, or corrupt): ${message}`,
+    );
+  }
+}
+
+/**
+ * The decode failure is reported without the parser's own message: a JSON
+ * syntax error quotes the text it choked on, which here is credential data.
+ */
+const CORRUPT_MESSAGE = "Keychain item exists but could not be read (locked, access denied, or corrupt): stored data is not a valid credential record";
+
+/**
  * Read the RAVEN credential blob from the login keychain. Returns null ONLY
  * when the item does not exist. Any other read failure (locked keychain,
  * access denied, `security` unavailable) or a corrupt/malformed blob throws
@@ -199,61 +310,51 @@ export function readKeychainRecord(
   exec: KeychainExec = execFileSync as unknown as KeychainExec,
 ): Record<string, string> | null {
   const service = keychainService(); // throws before exec on an invalid service name
-  let output: string;
-  try {
-    output = exec(
-      SECURITY_BIN,
-      ["find-generic-password", "-s", service, "-a", KEYCHAIN_ACCOUNT, "-w"],
-      {
-        encoding: "utf-8",
-        timeout: 10_000,
-        // Suppress stderr so security warnings don't leak to stdout (MCP stdio transport)
-        stdio: ["ignore", "pipe", "ignore"],
-      },
-    );
-  } catch (err) {
-    if (isKeychainItemNotFound(err)) return null;
-    const message = err instanceof Error ? err.message : String(err);
-    throw new KeychainReadError(
-      `Keychain item exists but could not be read (locked, access denied, or corrupt): ${message}`,
-    );
+  const main = findKeychainValue(service, KEYCHAIN_ACCOUNT, exec);
+  if (main === null) return null;
+
+  let blob = main;
+  const marker = CHUNK_MARKER.exec(main);
+  if (marker) {
+    const generation = marker[1]!;
+    const count = Number(marker[2]);
+    if (count < 1 || count > MAX_CHUNKS) throw new KeychainReadError(CORRUPT_MESSAGE);
+    const pieces: string[] = [];
+    for (let i = 1; i <= count; i++) {
+      const piece = findKeychainValue(service, chunkAccount(generation, i), exec);
+      if (piece === null) throw new KeychainReadError(CORRUPT_MESSAGE);
+      pieces.push(piece);
+    }
+    blob = pieces.join("");
   }
+
   try {
-    return decodeKeychainBlob(output);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    throw new KeychainReadError(
-      `Keychain item exists but could not be read (locked, access denied, or corrupt): ${message}`,
-    );
+    return decodeKeychainBlob(blob);
+  } catch {
+    throw new KeychainReadError(CORRUPT_MESSAGE);
   }
 }
 
 /** `security -i` reads each command through a 4096-byte buffer (measured: 4095-byte chunks). */
 const SECURITY_MAX_LINE = 4095;
 
+function addPasswordLine(service: string, account: string, value: string): string {
+  return `add-generic-password -U -s ${service} -a ${account} -w ${value}\n`;
+}
+
 /**
- * Replace the RAVEN credential blob in the login keychain. Uses `security -i`
- * so the blob travels on stdin, never in the process argument list where any
- * same-user process could momentarily see it. Throws on failure.
+ * Store one value with `security -i`, so it travels on stdin and never in the
+ * process argument list where any same-user process could momentarily see it.
  *
  * `security -i` executes stdin in SECURITY_MAX_LINE-byte chunks: an oversized
  * command line would have its first chunk run (replacing the item with a
- * truncated, undecodable blob) before the tail fails. To avoid destroying
- * stored credentials, the full line is measured and rejected before `security`
- * is invoked at all.
+ * truncated value) before the tail fails. The line is therefore measured and
+ * rejected before `security` is invoked at all.
  */
-export function writeKeychainRecord(
-  record: Record<string, string>,
-  exec: KeychainExec = execFileSync as unknown as KeychainExec,
-): void {
-  const service = keychainService(); // throws before exec on an invalid service name
-  const blob = encodeKeychainBlob(record);
-  const line = `add-generic-password -U -s ${service} -a ${KEYCHAIN_ACCOUNT} -w ${blob}\n`;
-  const lineBytes = Buffer.byteLength(line, "utf-8");
-  if (lineBytes > SECURITY_MAX_LINE) {
-    throw new Error(
-      `Keychain record too large (${lineBytes} bytes; security -i accepts at most ${SECURITY_MAX_LINE} per command). Remove unused entries.`,
-    );
+function addKeychainValue(service: string, account: string, value: string, exec: KeychainExec): void {
+  const line = addPasswordLine(service, account, value);
+  if (Buffer.byteLength(line, "utf-8") > SECURITY_MAX_LINE) {
+    throw new Error("Internal error: keychain command line exceeds the security -i limit.");
   }
   exec(SECURITY_BIN, ["-i"], {
     encoding: "utf-8",
@@ -261,6 +362,173 @@ export function writeKeychainRecord(
     input: line,
     stdio: ["pipe", "ignore", "ignore"],
   });
+}
+
+/**
+ * Remove one keychain item by account name (the name is not secret).
+ * Reports "absent" when there was nothing to remove and "failed" when the
+ * item may still be there (for example, the keychain is locked).
+ */
+function deleteKeychainValue(
+  service: string,
+  account: string,
+  exec: KeychainExec,
+): "deleted" | "absent" | "failed" {
+  try {
+    exec(SECURITY_BIN, ["delete-generic-password", "-s", service, "-a", account], {
+      encoding: "utf-8",
+      timeout: 10_000,
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    return "deleted";
+  } catch (err) {
+    return isKeychainItemNotFound(err) ? "absent" : "failed";
+  }
+}
+
+/**
+ * Every generation that may still have pieces in the keychain is listed in
+ * one small item, written BEFORE the first piece of a new generation. A
+ * write that is interrupted at any point therefore leaves a record of what
+ * it created, and the next write removes it. Without this list, pieces of an
+ * abandoned generation would stay in the keychain, holding credential data
+ * that nothing points at.
+ */
+const GENERATIONS_ACCOUNT = `${KEYCHAIN_ACCOUNT}.generations`;
+const GENERATIONS_VALUE = /^raven-generations:1:([a-f0-9]{8}(?:,[a-f0-9]{8})*)$/;
+
+function readGenerations(service: string, exec: KeychainExec): string[] {
+  try {
+    const value = findKeychainValue(service, GENERATIONS_ACCOUNT, exec);
+    const match = value === null ? null : GENERATIONS_VALUE.exec(value);
+    return match ? match[1]!.split(",") : [];
+  } catch {
+    return []; // unreadable list: nothing known to clean up
+  }
+}
+
+function writeGenerations(service: string, generations: string[], exec: KeychainExec): void {
+  if (generations.length === 0) {
+    deleteKeychainValue(service, GENERATIONS_ACCOUNT, exec);
+  } else {
+    addKeychainValue(service, GENERATIONS_ACCOUNT, `raven-generations:1:${generations.join(",")}`, exec);
+  }
+}
+
+/**
+ * Remove every piece of one generation. Pieces are numbered from 1 without
+ * gaps, so the first missing one ends the walk. Returns false when a piece
+ * could not be removed and may still exist.
+ */
+function deleteGeneration(service: string, generation: string, exec: KeychainExec): boolean {
+  for (let i = 1; i <= MAX_CHUNKS; i++) {
+    const result = deleteKeychainValue(service, chunkAccount(generation, i), exec);
+    if (result === "failed") return false;
+    if (result === "absent") break;
+  }
+  return true;
+}
+
+/**
+ * Replace the RAVEN credential record in the login keychain. Throws on failure.
+ *
+ * A record that fits in one `security -i` command is written as a single
+ * item. A larger one is split: its generation is recorded, the pieces are
+ * written, and only then is the main item switched to point at them, so a
+ * failure part-way leaves the previous record intact. Afterwards every piece
+ * that does not belong to the live record is removed — those of the record
+ * just replaced and any left behind by an earlier interrupted write.
+ */
+export function writeKeychainRecord(
+  record: Record<string, string>,
+  exec: KeychainExec = execFileSync as unknown as KeychainExec,
+): void {
+  const service = keychainService(); // throws before exec on an invalid service name
+  const blob = encodeKeychainBlob(record);
+
+  // Generations that may have pieces: the listed ones, plus the one the main
+  // item points at now (listed already unless the list was lost).
+  const known = new Set(readGenerations(service, exec));
+  try {
+    const current = findKeychainValue(service, KEYCHAIN_ACCOUNT, exec);
+    const marker = current === null ? null : CHUNK_MARKER.exec(current);
+    if (marker) known.add(marker[1]!);
+  } catch {
+    // Unreadable main item: it is about to be replaced.
+  }
+
+  let live: string | null = null;
+  const singleLine = Buffer.byteLength(addPasswordLine(service, KEYCHAIN_ACCOUNT, blob), "utf-8");
+  if (singleLine <= SECURITY_MAX_LINE) {
+    addKeychainValue(service, KEYCHAIN_ACCOUNT, blob, exec);
+  } else {
+    // Never reuse a generation that may still have pieces: the cleanup below
+    // would remove the pieces just written.
+    let generation: string;
+    do {
+      generation = randomBytes(4).toString("hex");
+    } while (known.has(generation));
+    const overhead = Buffer.byteLength(addPasswordLine(service, chunkAccount(generation, MAX_CHUNKS), ""), "utf-8");
+    const pieceSize = SECURITY_MAX_LINE - overhead; // base64 is ASCII: one byte per character
+    const count = Math.ceil(blob.length / pieceSize);
+    if (pieceSize < 1 || count > MAX_CHUNKS) {
+      throw new Error(
+        `Keychain record too large (${blob.length} bytes encoded; limit about ${MAX_CHUNKS * Math.max(pieceSize, 0)}). Remove unused entries.`,
+      );
+    }
+    writeGenerations(service, [...known, generation], exec);
+    for (let i = 1; i <= count; i++) {
+      addKeychainValue(service, chunkAccount(generation, i), blob.slice((i - 1) * pieceSize, i * pieceSize), exec);
+    }
+    addKeychainValue(service, KEYCHAIN_ACCOUNT, `raven-chunked:1:${generation}:${count}`, exec);
+    live = generation;
+  }
+
+  // The new record is in place. Remove everything else; a generation whose
+  // pieces could not be removed stays listed for the next write.
+  const remaining = live ? [live] : [];
+  for (const generation of known) {
+    if (!deleteGeneration(service, generation, exec)) remaining.push(generation);
+  }
+  try {
+    writeGenerations(service, remaining, exec);
+  } catch {
+    // The record itself is written; a stale list only means a repeated cleanup later.
+  }
+}
+
+/**
+ * Remove the RAVEN credential record from the login keychain: the main item,
+ * every piece of a split record, and the generation list. Returns true when
+ * something was removed. Throws when an item may still exist afterwards.
+ */
+export function clearKeychainRecord(
+  exec: KeychainExec = execFileSync as unknown as KeychainExec,
+): boolean {
+  const service = keychainService();
+  const known = new Set(readGenerations(service, exec));
+  let hadMain = false;
+  try {
+    const current = findKeychainValue(service, KEYCHAIN_ACCOUNT, exec);
+    hadMain = current !== null;
+    const marker = current === null ? null : CHUNK_MARKER.exec(current);
+    if (marker) known.add(marker[1]!);
+  } catch {
+    hadMain = true; // exists but unreadable; still try to remove it
+  }
+
+  const failed: string[] = [];
+  for (const generation of known) {
+    if (!deleteGeneration(service, generation, exec)) failed.push(generation);
+  }
+  if (failed.length > 0) {
+    throw new Error("Could not remove every stored item from the login keychain (locked or access denied). Nothing else was removed; try again.");
+  }
+  if (deleteKeychainValue(service, KEYCHAIN_ACCOUNT, exec) === "failed") {
+    throw new Error("Could not remove the stored record from the login keychain (locked or access denied).");
+  }
+  deleteKeychainValue(service, GENERATIONS_ACCOUNT, exec);
+  return hadMain || known.size > 0;
 }
 
 /** Keys stored in the keychain blob are environment-variable names. */
@@ -306,15 +574,25 @@ export function deleteKeychainEntry(
 /**
  * Read the RAVEN credential blob from the macOS login keychain and merge it
  * into process.env. Values are only written when the key is NOT already
- * set, preserving the explicit-env-var-wins contract. Silent no-op on any failure.
+ * set, preserving the explicit-env-var-wins contract.
+ *
+ * A missing item is silent: nothing has been set up yet, and each server
+ * reports the settings it needs. An item that exists but cannot be read is
+ * reported through `warn` — never thrown — so a server that needs no stored
+ * credentials still starts.
  */
-export function loadKeychain(exec?: KeychainExec): void {
+export function loadKeychain(exec?: KeychainExec, warn: WarnFn = defaultWarn): void {
   let record: Record<string, string> | null;
   try {
     record = readKeychainRecord(exec);
-  } catch {
-    // Locked keychain, access denied, `security` unavailable, or a corrupt
-    // blob — loadEnv() falls back to ~/.raven/.env, so stay silent here.
+  } catch (err) {
+    // The message names the `security` command or a fixed reason; it never
+    // carries stored values (see CORRUPT_MESSAGE).
+    const reason = err instanceof Error ? err.message : String(err);
+    warn(
+      `[raven] Stored credentials were not loaded from the macOS login keychain. ${reason} ` +
+        `Unlock the keychain, or check it with "node scripts/setup-credentials-mac.mjs --verify".`,
+    );
     return;
   }
   if (!record) return;
@@ -325,23 +603,37 @@ export function loadKeychain(exec?: KeychainExec): void {
   }
 }
 
+/** Minimal execFileSync shape so tests can inject a fake PowerShell. */
+export type DpapiExec = (
+  cmd: string,
+  args: string[],
+  opts: { encoding: "utf-8"; timeout: number; stdio: unknown },
+) => string;
+
+/** Marks a value PowerShell could not decrypt; cannot collide with a KEY=value line. */
+const DPAPI_FAILED_PREFIX = "!failed=";
+
 /**
  * Decrypt ~/.raven/.env.dpapi using PowerShell's DPAPI SecureString and
  * merge the resulting key=value pairs into process.env.
  *
- * Silently no-ops when:
- *   - the file does not exist (user hasn't run setup-credentials.ps1)
- *   - powershell.exe is not available
- *   - decryption fails for any reason
+ * Silent when the file does not exist (setup-credentials.ps1 has not been
+ * run). When the file exists but PowerShell fails, or individual values
+ * cannot be decrypted (the file was created by another user or on another
+ * machine), the failure is reported through `warn` — never thrown.
  *
  * Each value is only written into process.env when the key is NOT already
  * set, preserving the explicit-env-var-wins contract.
  */
-function loadDpapi(): void {
-  const dpapiPath = join(homedir(), ".raven", ".env.dpapi");
+export function loadDpapi(
+  options: { path?: string; exec?: DpapiExec; warn?: WarnFn } = {},
+): void {
+  const dpapiPath = options.path ?? join(homedir(), ".raven", ".env.dpapi");
+  const exec = options.exec ?? (execFileSync as unknown as DpapiExec);
+  const warn = options.warn ?? defaultWarn;
   if (!existsSync(dpapiPath)) return;
 
-  // PowerShell one-liner: read JSON, decrypt each SecureString value, emit KEY=value lines.
+  // PowerShell: read JSON, decrypt each SecureString value, emit KEY=value lines.
   // Using -EncodedCommand avoids quoting issues with special characters in the path.
   const psScript = `
 $file = '${dpapiPath.replace(/'/g, "''")}';
@@ -353,34 +645,48 @@ foreach ($prop in $data.PSObject.Properties) {
     $val  = [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr);
     [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr);
     Write-Output "$($prop.Name)=$val";
-  } catch { }
+  } catch { Write-Output "${DPAPI_FAILED_PREFIX}$($prop.Name)"; }
 }`.trim();
 
   const encoded = Buffer.from(psScript, "utf16le").toString("base64");
+  const verifyHint =
+    'Check it with "powershell -ExecutionPolicy Bypass -File scripts\\setup-credentials.ps1 -Verify".';
 
+  let output: string;
   try {
-    const output = execFileSync("powershell.exe", [
-      "-NonInteractive",
-      "-NoProfile",
-      "-EncodedCommand",
-      encoded,
-    ], {
+    output = exec("powershell.exe", ["-NonInteractive", "-NoProfile", "-EncodedCommand", encoded], {
       encoding: "utf-8",
       timeout: 10_000,
       // Suppress stderr so any PS warnings don't leak to stdout (MCP stdio transport)
       stdio: ["ignore", "pipe", "ignore"],
     });
-
-    for (const line of output.split(/\r?\n/)) {
-      const eq = line.indexOf("=");
-      if (eq < 1) continue;
-      const key = line.slice(0, eq).trim();
-      const val = line.slice(eq + 1); // preserve any = in the value
-      if (key && !(key in process.env)) {
-        process.env[key] = val;
-      }
-    }
   } catch {
-    // Decryption failure (wrong user/machine) or powershell not found — silently skip.
+    warn(
+      `[raven] Stored credentials were not loaded: ${dpapiPath} could not be decrypted ` +
+        `(PowerShell failed or is unavailable). ${verifyHint}`,
+    );
+    return;
+  }
+
+  const failed: string[] = [];
+  for (const line of output.split(/\r?\n/)) {
+    if (line.startsWith(DPAPI_FAILED_PREFIX)) {
+      failed.push(line.slice(DPAPI_FAILED_PREFIX.length).trim());
+      continue;
+    }
+    const eq = line.indexOf("=");
+    if (eq < 1) continue;
+    const key = line.slice(0, eq).trim();
+    const val = line.slice(eq + 1); // preserve any = in the value
+    if (key && !(key in process.env)) {
+      process.env[key] = val;
+    }
+  }
+  if (failed.length > 0) {
+    warn(
+      `[raven] ${failed.length} stored value(s) in ${dpapiPath} could not be decrypted ` +
+        `(${failed.join(", ")}). The file was probably created by another Windows user or on ` +
+        `another machine; run the setup script again. ${verifyHint}`,
+    );
   }
 }

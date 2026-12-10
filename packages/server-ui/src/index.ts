@@ -2,7 +2,7 @@
 /**
  * Server Monitor Web UI — entry point.
  *
- * Loads environment from ~/.raven/.env and starts the Express server
+ * Loads settings from the RAVEN credential store and starts the Express server
  * on 127.0.0.1:3777 (localhost only, no network exposure).
  */
 import { loadEnv } from "@nrs/auth";

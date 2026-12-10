@@ -53,19 +53,25 @@ export {
 export {
   loadEnv,
   loadEnvVar,
+  loadDpapi,
+  readLegacyEnvFile,
+  findUnquotedHashKeys,
+  credentialSetupCommand,
+  credentialSetupHint,
   loadKeychain,
   encodeKeychainBlob,
   decodeKeychainBlob,
   keychainService,
   readKeychainRecord,
   writeKeychainRecord,
+  clearKeychainRecord,
   KEYCHAIN_KEY_PATTERN,
   KEYCHAIN_ACCOUNT,
   setKeychainEntry,
   deleteKeychainEntry,
   KeychainReadError,
 } from "./load-env.js";
-export type { KeychainExec } from "./load-env.js";
+export type { KeychainExec, DpapiExec, LoadEnvOptions, LegacyEnvFile, WarnFn } from "./load-env.js";
 export { authCliPath } from "./auth-cli-path.js";
 export {
   loadServerConfig,

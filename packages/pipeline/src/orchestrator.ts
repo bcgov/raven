@@ -38,7 +38,7 @@ export async function runPipeline(args: CliArgs, processedDedupeKeys?: Set<strin
   const baseUrl = process.env["ATLASSIAN_BASE_URL"];
   if (!email || !password || !baseUrl) {
     throw new Error(
-      "ATLASSIAN_EMAIL, ATLASSIAN_PASSWORD, and ATLASSIAN_BASE_URL must be set in ~/.raven/.env"
+      "ATLASSIAN_EMAIL, ATLASSIAN_PASSWORD, and ATLASSIAN_BASE_URL must be set in the RAVEN credential store"
     );
   }
   const authFetch = createBasicAuthFetch(email, password);
@@ -387,7 +387,7 @@ export async function runJiraBacklog(args: CliArgs): Promise<void> {
   const password = process.env["ATLASSIAN_PASSWORD"];
   const baseUrl = process.env["ATLASSIAN_BASE_URL"];
   if (!email || !password || !baseUrl) {
-    throw new Error("ATLASSIAN_EMAIL, ATLASSIAN_PASSWORD, and ATLASSIAN_BASE_URL must be set in ~/.raven/.env");
+    throw new Error("ATLASSIAN_EMAIL, ATLASSIAN_PASSWORD, and ATLASSIAN_BASE_URL must be set in the RAVEN credential store");
   }
   const authFetch = createBasicAuthFetch(email, password);
   const jiraClient = new JiraClient(authFetch, `${baseUrl}/int/jira`);
