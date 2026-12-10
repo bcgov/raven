@@ -310,29 +310,47 @@ export function readKeychainRecord(
   exec: KeychainExec = execFileSync as unknown as KeychainExec,
 ): Record<string, string> | null {
   const service = keychainService(); // throws before exec on an invalid service name
-  const main = findKeychainValue(service, KEYCHAIN_ACCOUNT, exec);
-  if (main === null) return null;
+  let main = findKeychainValue(service, KEYCHAIN_ACCOUNT, exec);
 
-  let blob = main;
-  const marker = CHUNK_MARKER.exec(main);
-  if (marker) {
-    const generation = marker[1]!;
-    const count = Number(marker[2]);
-    if (count < 1 || count > MAX_CHUNKS) throw new KeychainReadError(CORRUPT_MESSAGE);
-    const pieces: string[] = [];
-    for (let i = 1; i <= count; i++) {
-      const piece = findKeychainValue(service, chunkAccount(generation, i), exec);
-      if (piece === null) throw new KeychainReadError(CORRUPT_MESSAGE);
-      pieces.push(piece);
+  // A setup-script write that lands between reading the main item and reading
+  // its pieces removes those pieces. That is not corruption: the main item
+  // now points at a complete new record, so read again. Bounded, and only
+  // when the main item really changed.
+  for (let attempt = 0; ; attempt++) {
+    if (main === null) return null;
+    const blob = readKeychainBlob(service, main, exec);
+    if (blob !== null) {
+      try {
+        return decodeKeychainBlob(blob);
+      } catch {
+        throw new KeychainReadError(CORRUPT_MESSAGE);
+      }
     }
-    blob = pieces.join("");
+    const latest = findKeychainValue(service, KEYCHAIN_ACCOUNT, exec);
+    if (latest === main || attempt >= MAX_READ_RETRIES) throw new KeychainReadError(CORRUPT_MESSAGE);
+    main = latest;
   }
+}
 
-  try {
-    return decodeKeychainBlob(blob);
-  } catch {
-    throw new KeychainReadError(CORRUPT_MESSAGE);
+const MAX_READ_RETRIES = 2;
+
+/**
+ * The encoded record a main-item value stands for: the value itself, or the
+ * joined pieces it points at. Returns null when a piece is missing.
+ */
+function readKeychainBlob(service: string, main: string, exec: KeychainExec): string | null {
+  const marker = CHUNK_MARKER.exec(main);
+  if (!marker) return main;
+  const generation = marker[1]!;
+  const count = Number(marker[2]);
+  if (count < 1 || count > MAX_CHUNKS) throw new KeychainReadError(CORRUPT_MESSAGE);
+  const pieces: string[] = [];
+  for (let i = 1; i <= count; i++) {
+    const piece = findKeychainValue(service, chunkAccount(generation, i), exec);
+    if (piece === null) return null;
+    pieces.push(piece);
   }
+  return pieces.join("");
 }
 
 /** `security -i` reads each command through a 4096-byte buffer (measured: 4095-byte chunks). */
@@ -397,14 +415,16 @@ function deleteKeychainValue(
 const GENERATIONS_ACCOUNT = `${KEYCHAIN_ACCOUNT}.generations`;
 const GENERATIONS_VALUE = /^raven-generations:1:([a-f0-9]{8}(?:,[a-f0-9]{8})*)$/;
 
+/**
+ * The listed generations; empty when there is no list. A list that exists
+ * but cannot be read throws (KeychainReadError): treating it as empty would
+ * let a write or a clear drop it and leave the pieces it names untracked.
+ * A list whose text is not in the expected form names nothing usable.
+ */
 function readGenerations(service: string, exec: KeychainExec): string[] {
-  try {
-    const value = findKeychainValue(service, GENERATIONS_ACCOUNT, exec);
-    const match = value === null ? null : GENERATIONS_VALUE.exec(value);
-    return match ? match[1]!.split(",") : [];
-  } catch {
-    return []; // unreadable list: nothing known to clean up
-  }
+  const value = findKeychainValue(service, GENERATIONS_ACCOUNT, exec);
+  const match = value === null ? null : GENERATIONS_VALUE.exec(value);
+  return match ? match[1]!.split(",") : [];
 }
 
 function writeGenerations(service: string, generations: string[], exec: KeychainExec): void {
@@ -636,7 +656,10 @@ export function loadDpapi(
   const warn = options.warn ?? defaultWarn;
   if (!existsSync(dpapiPath)) return;
 
-  // PowerShell: read JSON, decrypt each SecureString value, emit KEY=value lines.
+  // PowerShell: read JSON, decrypt each SecureString value, emit one
+  // KEY=<base64 of the UTF-8 value> line per setting. Windows PowerShell 5.1
+  // writes redirected output in the OEM code page, so a non-ASCII value sent
+  // as plain text would be decoded wrongly here; base64 is ASCII-only.
   // Using -EncodedCommand avoids quoting issues with special characters in the path.
   const psScript = `
 $file = '${dpapiPath.replace(/'/g, "''")}';
@@ -648,7 +671,7 @@ foreach ($prop in $data.PSObject.Properties) {
     $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec);
     $val  = [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr);
     [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr);
-    Write-Output "$($prop.Name)=$val";
+    Write-Output "$($prop.Name)=$([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($val)))";
   } catch { Write-Output "${DPAPI_FAILED_PREFIX}$($prop.Name)"; }
 }`.trim();
 
@@ -681,7 +704,7 @@ foreach ($prop in $data.PSObject.Properties) {
     const eq = line.indexOf("=");
     if (eq < 1) continue;
     const key = line.slice(0, eq).trim();
-    const val = line.slice(eq + 1); // preserve any = in the value
+    const val = Buffer.from(line.slice(eq + 1).trim(), "base64").toString("utf-8");
     if (key && !(key in process.env)) {
       process.env[key] = val;
     }

@@ -54,13 +54,18 @@ Check "runs under Windows PowerShell 5.1" ($PSVersionTable.PSVersion.Major -eq 5
 # --- 1. Import a plain-text file -------------------------------------------
 Write-Host "1. -ImportEnv"
 $special = 'p@ss=w0rd!$%^&*()'
-@(
+# Non-ASCII characters are built from code points: Windows PowerShell 5.1
+# reads a script without a byte-order mark in the ANSI code page.
+$unicode = "p" + [char]0x00E4 + "ssw" + [char]0x00F6 + "rd-" + [char]0x4E2D + [char]0x6587
+$envText = @(
     "RAVEN_TEST_A=alpha",
     "RAVEN_TEST_CUT=pa#ss",
     "RAVEN_TEST_ML=`"line1`nline2`"",
     "RAVEN_TEST_B=`"quoted#ok`"",
-    "RAVEN_TEST_SPECIAL='$special'"
-) -join "`n" | Set-Content $LegacyEnv -Encoding ASCII -NoNewline
+    "RAVEN_TEST_SPECIAL='$special'",
+    "RAVEN_TEST_UNICODE=$unicode"
+) -join "`n"
+[System.IO.File]::WriteAllText($LegacyEnv, $envText, (New-Object System.Text.UTF8Encoding($false)))
 
 $r = Invoke-Setup -ImportEnv
 Check "exit code 1, because two values were skipped" ($r.Code -eq 1)
@@ -100,7 +105,7 @@ Check "masks the values" (-not ($r.Output -match "alpha|quoted#ok|w0rd"))
 # --- 4. The loader decrypts what the script stored ---------------------------
 Write-Host "4. Loader round trip"
 Test-Loader "loads the stored values and never the plain-text file" @{
-    present  = @{ RAVEN_TEST_A = "alpha"; RAVEN_TEST_B = "quoted#ok"; RAVEN_TEST_SPECIAL = $special }
+    present  = @{ RAVEN_TEST_A = "alpha"; RAVEN_TEST_B = "quoted#ok"; RAVEN_TEST_SPECIAL = $special; RAVEN_TEST_UNICODE = $unicode }
     absent   = @("RAVEN_TEST_CUT", "RAVEN_TEST_ML")
     warnings = @("is no longer read", "setup-credentials.ps1 -ImportEnv")
 }
@@ -173,6 +178,14 @@ Test-Loader "the loader reports a file that holds JSON null" @{
     absent   = @("RAVEN_TEST_C")
     warnings = @("could not be read or decrypted")
 }
+"0" | Set-Content $Store -Encoding ASCII
+$before = Get-StoreHash
+$r = Invoke-Setup -Unset RAVEN_TEST_C
+Check "-Unset stops on a file that holds a JSON number" ($r.Code -eq 1)
+"RAVEN_TEST_D=delta" | Set-Content $extra -Encoding ASCII
+$r = Invoke-Setup -ImportEnv -EnvFile $extra
+Check "-ImportEnv stops on a file that holds a JSON number" ($r.Code -eq 1)
+Check "the file is unchanged" ((Get-StoreHash) -eq $before)
 
 # --- 9. Argument checks -------------------------------------------------------
 Write-Host "9. Arguments"

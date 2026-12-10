@@ -13,6 +13,9 @@ import {
 } from "../load-env.js";
 
 const TEST_VARS = ["RAVEN_TEST_VAR", "RAVEN_TEST_OTHER"];
+
+/** One output line of the PowerShell decrypt call: NAME=<base64 of the UTF-8 value>. */
+const dpapiLine = (name: string, value: string) => `${name}=${Buffer.from(value, "utf-8").toString("base64")}\r\n`;
 let tmpDir: string | undefined;
 
 /** A scratch home directory, optionally holding `.raven/<name>` files. */
@@ -108,7 +111,7 @@ describe("loadEnv", () => {
   it("loads the DPAPI file on win32 and never calls the keychain", () => {
     const home = scratchHome({ ".env.dpapi": "{}" });
     const keychainExec = vi.fn();
-    const dpapiExec = vi.fn().mockReturnValue("RAVEN_TEST_VAR=from-dpapi\r\n");
+    const dpapiExec = vi.fn().mockReturnValue(dpapiLine("RAVEN_TEST_VAR", "from-dpapi"));
 
     loadEnv({ platform: "win32", home, keychainExec, dpapiExec, warn: vi.fn() });
 
@@ -145,7 +148,7 @@ describe("loadDpapi", () => {
 
   it("sets unset variables and keeps = signs inside values", () => {
     process.env["RAVEN_TEST_OTHER"] = "explicit";
-    const exec = vi.fn().mockReturnValue("RAVEN_TEST_VAR=a=b=c\r\nRAVEN_TEST_OTHER=stored\r\n");
+    const exec = vi.fn().mockReturnValue(dpapiLine("RAVEN_TEST_VAR", "a=b=c") + dpapiLine("RAVEN_TEST_OTHER", "stored"));
     const warn = vi.fn();
 
     loadDpapi({ path: dpapiFile(), exec, warn });
@@ -154,6 +157,12 @@ describe("loadDpapi", () => {
     expect(process.env["RAVEN_TEST_OTHER"]).toBe("explicit");
     expect(warn).not.toHaveBeenCalled();
     expect(exec.mock.calls[0][0]).toBe("powershell.exe");
+  });
+
+  it("keeps non-ASCII characters and line breaks in a value", () => {
+    const exec = vi.fn().mockReturnValue(dpapiLine("RAVEN_TEST_VAR", "pässwörd-中\nline2"));
+    loadDpapi({ path: dpapiFile(), exec, warn: vi.fn() });
+    expect(process.env["RAVEN_TEST_VAR"]).toBe("pässwörd-中\nline2");
   });
 
   it("warns when PowerShell fails instead of skipping silently", () => {
@@ -169,7 +178,7 @@ describe("loadDpapi", () => {
   });
 
   it("names the values that could not be decrypted and still loads the rest", () => {
-    const exec = vi.fn().mockReturnValue("RAVEN_TEST_VAR=ok\n!failed=RAVEN_TEST_OTHER\n");
+    const exec = vi.fn().mockReturnValue(dpapiLine("RAVEN_TEST_VAR", "ok") + "!failed=RAVEN_TEST_OTHER\n");
     const warn = vi.fn();
 
     loadDpapi({ path: dpapiFile(), exec, warn });

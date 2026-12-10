@@ -495,6 +495,53 @@ describe("records larger than one keychain item", () => {
     expect(items.size).toBe(0);
   });
 
+  it("reads the new record when a write replaces the pieces mid-read", () => {
+    const { exec, items } = fakeKeychain();
+    writeKeychainRecord(big(), exec);
+    const real = exec.getMockImplementation()!;
+    let interrupted = false;
+    exec.mockImplementation((cmd, args, opts) => {
+      const account = args[args.indexOf("-a") + 1] ?? "";
+      // Just before the reader fetches its first piece, another process
+      // stores a new record and removes the pieces the reader was sent to.
+      if (!interrupted && args[0] === "find-generic-password" && /\.\d+$/.test(account)) {
+        interrupted = true;
+        exec.mockImplementation(real);
+        writeKeychainRecord({ ...big(), N: "new" }, exec);
+      }
+      return real(cmd, args, opts);
+    });
+
+    expect(readKeychainRecord(exec)).toEqual({ ...big(), N: "new" });
+    expect(interrupted).toBe(true);
+    expect(items.has("credentials")).toBe(true);
+  });
+
+  it("still reports a missing piece as corrupt when the main item did not change", () => {
+    const { exec, items } = fakeKeychain();
+    writeKeychainRecord(big(), exec);
+    const piece = [...items.keys()].find((k) => /^credentials\.[a-f0-9]{8}\.1$/.test(k))!;
+    items.delete(piece);
+    expect(() => readKeychainRecord(exec)).toThrow(KeychainReadError);
+  });
+
+  it("does not clear or write when the generation list exists but cannot be read", () => {
+    const { exec, items } = fakeKeychain();
+    writeKeychainRecord(big(), exec);
+    const before = new Map(items);
+    const real = exec.getMockImplementation()!;
+    exec.mockImplementation((cmd, args, opts) => {
+      if (args[0] === "find-generic-password" && args[args.indexOf("-a") + 1] === "credentials.generations") {
+        throw new Error("User interaction is not allowed.");
+      }
+      return real(cmd, args, opts);
+    });
+
+    expect(() => clearKeychainRecord(exec)).toThrow(KeychainReadError);
+    expect(() => writeKeychainRecord({ A: "1" }, exec)).toThrow(KeychainReadError);
+    expect(items).toEqual(before);
+  });
+
   it("never reuses a generation that may still have pieces", () => {
     const { exec, items } = fakeKeychain();
     writeKeychainRecord(big(), exec);

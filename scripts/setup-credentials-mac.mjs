@@ -98,8 +98,13 @@ function reportMultiline(keys) {
  * Closing advice about the plain-text file. Deleting it is only suggested
  * when nothing in it is still missing from the keychain (see importOutcome).
  */
-function reportLegacyFile(path, outcome) {
+function reportLegacyFile(path, outcome, unreadable = false) {
   if (!existsSync(path)) return;
+  if (unreadable) {
+    console.log(`  - Keep ${path}: it could not be read, so nothing was taken from it.`);
+    console.log("    Fix its permissions and run this script with --import-env, then delete the file.");
+    return;
+  }
   if (outcome.complete) {
     console.log(`  - RAVEN no longer reads ${path}. Once the keys above look right, delete it:`);
     console.log(`      rm "${path}"`);
@@ -340,6 +345,9 @@ try {
 
 const promptedKeys = SECTIONS.flatMap((s) => s.fields.map(([name]) => name));
 const envFile = readEnvFile();
+// The file is there but could not be read: nothing is imported from it, and
+// the closing advice must not suggest deleting it.
+const legacyUnreadable = envFile === null && existsSync(LEGACY_ENV_PATH);
 const envValues = envFile?.values ?? {};
 // Blank answers keep these: keychain values first, then ~/.raven/.env values
 // for prompted keys (first-run migration), plus keychain-only extras.
@@ -417,4 +425,5 @@ console.log("  - Run this script again with --verify to confirm the stored keys.
 reportLegacyFile(
   LEGACY_ENV_PATH,
   importOutcome(envFile?.truncatedKeys ?? [], unresolvedKeys(envValues, carried.record, answered)),
+  legacyUnreadable,
 );

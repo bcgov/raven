@@ -77,8 +77,10 @@ function Read-Store {
         $raw = Get-Content $CredFile -Raw -ErrorAction Stop
         if (-not [string]::IsNullOrWhiteSpace($raw)) { $stored = $raw | ConvertFrom-Json -ErrorAction Stop }
     } catch { $stored = $null }
-    if ($null -eq $stored) {
-        $script:StoreProblem = "$CredFile could not be read (empty or not valid JSON)."
+    # Only a JSON object is a store. A scalar such as 0 or true has no
+    # properties, so it would pass for an empty store and be overwritten.
+    if ($stored -isnot [System.Management.Automation.PSCustomObject]) {
+        $script:StoreProblem = "$CredFile could not be read (empty or not a JSON object)."
         return $table
     }
     $failed = @()
@@ -191,8 +193,13 @@ function Write-Multiline($names) {
 
 # Closing advice about the plain-text file. Deleting it is only suggested when
 # nothing in it is still missing from the encrypted file.
-function Write-LegacyAdvice([string]$path, $pending) {
+function Write-LegacyAdvice([string]$path, $pending, [bool]$unreadable = $false) {
     if (-not (Test-Path $path)) { return }
+    if ($unreadable) {
+        Write-Host "Keep ${path}: it could not be read, so nothing was taken from it." -ForegroundColor Yellow
+        Write-Host "  Fix the problem reported above and run this script with -ImportEnv, then delete the file."
+        return
+    }
     if (@($pending).Count -eq 0) {
         Write-Host "RAVEN no longer reads $path. Once the stored keys look right, delete it:" -ForegroundColor Yellow
         Write-Host "  Remove-Item `"$path`""
@@ -233,8 +240,8 @@ if ($Verify) {
     }
     $stored = $null
     try { $stored = Get-Content $CredFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop } catch { $stored = $null }
-    if ($null -eq $stored) {
-        Write-Host "$CredFile could not be read (empty or not valid JSON)." -ForegroundColor Red
+    if ($stored -isnot [System.Management.Automation.PSCustomObject]) {
+        Write-Host "$CredFile could not be read (empty or not a JSON object)." -ForegroundColor Red
         exit 1
     }
     Write-Host "Stored credential keys: $($stored.PSObject.Properties.Name -join ', ')" -ForegroundColor Cyan
@@ -367,6 +374,14 @@ if ($existing.Count -gt 0) {
 # defaults for any prompt left blank, and the ones without a prompt are
 # carried into the encrypted file as they are. Stored values win.
 $legacy = Read-EnvFile $LegacyEnv
+# The file is there but could not be read (no Node.js, no built auth package,
+# no permission): nothing is imported from it, and the closing advice must
+# not suggest deleting it.
+$legacyUnreadable = ($null -eq $legacy) -and (Test-Path $LegacyEnv)
+if ($legacyUnreadable) {
+    Write-Host "$LegacyEnv could not be read; its settings are not offered as defaults." -ForegroundColor Yellow
+    Write-Host ""
+}
 $fromEnv = @()
 $legacyMultiline = @()
 # Names answered at a prompt (a typed value or :clear): the answer stands, so
@@ -575,4 +590,4 @@ if ($null -ne $legacy) {
         }
     }
 }
-Write-LegacyAdvice $LegacyEnv $pending
+Write-LegacyAdvice $LegacyEnv $pending $legacyUnreadable
