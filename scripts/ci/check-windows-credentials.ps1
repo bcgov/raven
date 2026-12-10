@@ -77,9 +77,10 @@ Check "no value is stored in plain text" (-not ($raw -match "alpha|quoted#ok|w0r
 Write-Host "2. File permissions"
 $acl = Get-Acl $Store
 $me  = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-$rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+# Compare SIDs as text; the list is printed so a failure shows who has access.
+$sids = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
 Check "inherited permissions are removed" $acl.AreAccessRulesProtected
-Check "only the current user has access" (($rules.Count -eq 1) -and ($rules[0].IdentityReference -eq $me))
+Check "only the current user has access (SIDs with access: $($sids -join ', '); current user: $($me.Value))" (($sids.Count -eq 1) -and ($sids[0] -eq $me.Value))
 
 # --- 3. Verify --------------------------------------------------------------
 Write-Host "3. -Verify"
