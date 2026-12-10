@@ -178,6 +178,8 @@ describe("loadDpapi", () => {
     expect(process.env["RAVEN_TEST_OTHER"]).toBeUndefined();
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toContain("RAVEN_TEST_OTHER");
+    expect(warn.mock.calls[0][0]).toContain("1 stored value(s)");
+    expect(warn.mock.calls[0][0]).toContain("could not be decrypted");
   });
 });
 

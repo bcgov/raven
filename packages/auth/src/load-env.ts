@@ -688,7 +688,7 @@ foreach ($prop in $data.PSObject.Properties) {
   }
   if (failed.length > 0) {
     warn(
-      `[raven] ${failed.length} stored value(s) in ${dpapiPath} could not be read or decrypted ` +
+      `[raven] ${failed.length} stored value(s) in ${dpapiPath} could not be decrypted ` +
         `(${failed.join(", ")}). The file was probably created by another Windows user or on ` +
         `another machine; run the setup script again. ${verifyHint}`,
     );
