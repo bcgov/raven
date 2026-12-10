@@ -81,6 +81,14 @@ $me  = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $sids = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
 Check "inherited permissions are removed" $acl.AreAccessRulesProtected
 Check "only the current user has access (SIDs with access: $($sids -join ', '); current user: $($me.Value))" (($sids.Count -eq 1) -and ($sids[0] -eq $me.Value))
+if (-not (($sids.Count -eq 1) -and ($sids[0] -eq $me.Value))) {
+    # Show each entry and whether it is inherited, to tell a script fault from a runner default.
+    $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object {
+        Write-Host "        $($_.IdentityReference.Value) $($_.FileSystemRights) inherited=$($_.IsInherited)"
+    }
+    Write-Host "        owner: $($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value)"
+    icacls $Store | ForEach-Object { Write-Host "        icacls: $_" }
+}
 
 # --- 3. Verify --------------------------------------------------------------
 Write-Host "3. -Verify"
