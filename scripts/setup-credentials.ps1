@@ -116,6 +116,13 @@ function Save-Store($table) {
     if (Get-Command icacls -ErrorAction SilentlyContinue) {
         $currentUserSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         icacls $CredFile /inheritance:r /grant:r "*${currentUserSid}:(F)" | Out-Null
+        # /inheritance:r only drops inherited entries. Where the folder passes
+        # none down, Windows gives a new file explicit entries for SYSTEM and
+        # Administrators; remove whatever is left that is not the current user.
+        foreach ($rule in (Get-Acl $CredFile).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+            $otherSid = $rule.IdentityReference.Value
+            if ($otherSid -ne $currentUserSid) { icacls $CredFile /remove "*$otherSid" | Out-Null }
+        }
     } else {
         Write-Host "Warning: icacls was not found, so file permissions were not restricted." -ForegroundColor Yellow
     }
