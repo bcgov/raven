@@ -471,6 +471,30 @@ describe("records larger than one keychain item", () => {
     expect([...items.keys()]).toEqual(["credentials"]);
   });
 
+  it("removes later pieces on a retry, after an attempt that stopped part-way", () => {
+    const { exec, items } = fakeKeychain();
+    writeKeychainRecord(big(), exec);
+    const pieces = () => [...items.keys()].filter((k) => /^credentials\.[a-f0-9]{8}\.\d+$/.test(k));
+    expect(pieces().length).toBeGreaterThan(1);
+
+    // Piece 1 is removed, piece 2 cannot be: the generation must stay listed.
+    const real = exec.getMockImplementation()!;
+    exec.mockImplementation((cmd, args, opts) => {
+      if (args[0] === "delete-generic-password" && args[args.indexOf("-a") + 1]!.endsWith(".2")) {
+        throw new Error("User interaction is not allowed.");
+      }
+      return real(cmd, args, opts);
+    });
+    expect(() => clearKeychainRecord(exec)).toThrow(/Could not remove/);
+    expect(pieces().some((k) => k.endsWith(".1"))).toBe(false);
+    expect(pieces().some((k) => k.endsWith(".2"))).toBe(true);
+
+    // The retry starts at a gap (piece 1 is gone) and must not stop there.
+    exec.mockImplementation(real);
+    expect(clearKeychainRecord(exec)).toBe(true);
+    expect(items.size).toBe(0);
+  });
+
   it("never reuses a generation that may still have pieces", () => {
     const { exec, items } = fakeKeychain();
     writeKeychainRecord(big(), exec);

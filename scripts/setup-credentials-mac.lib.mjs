@@ -68,6 +68,19 @@ export function mergeEnvFile(record, envValues, skip = []) {
 }
 
 /**
+ * Settings of a plain-text file whose value is not the one that ended up
+ * stored: never imported (for example, it contains a line break), or
+ * different from a value that was already stored and therefore won. Names in
+ * `answered` are left out: the user typed a value or :clear at that prompt,
+ * so the answer stands. Returns names only.
+ */
+export function unresolvedKeys(envValues, record, answered = []) {
+  return Object.entries(envValues)
+    .filter(([key, value]) => KEY_PATTERN.test(key) && value && !answered.includes(key) && record[key] !== value)
+    .map(([key]) => key);
+}
+
+/**
  * What to tell the user after moving a plain-text file into the keychain.
  * The file may only be deleted when everything in it was stored: a value an
  * unquoted '#' cut short exists in full only in the file, and a setting that

@@ -156,6 +156,23 @@ Check "-Unset stops with exit code 1" ($r.Code -eq 1)
 $r = Invoke-Setup -Verify
 Check "-Verify stops with exit code 1" ($r.Code -eq 1)
 Check "the file is unchanged" ((Get-StoreHash) -eq $before)
+Test-Loader "the loader reports a file that is not JSON" @{
+    present  = @{}
+    absent   = @("RAVEN_TEST_C")
+    warnings = @("could not be read or decrypted")
+}
+Set-Content $Store -Value $null
+Test-Loader "the loader reports an empty file" @{
+    present  = @{}
+    absent   = @("RAVEN_TEST_C")
+    warnings = @("could not be read or decrypted")
+}
+"null" | Set-Content $Store -Encoding ASCII
+Test-Loader "the loader reports a file that holds JSON null" @{
+    present  = @{}
+    absent   = @("RAVEN_TEST_C")
+    warnings = @("could not be read or decrypted")
+}
 
 # --- 9. Argument checks -------------------------------------------------------
 Write-Host "9. Arguments"

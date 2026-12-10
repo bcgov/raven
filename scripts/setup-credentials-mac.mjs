@@ -61,6 +61,7 @@ import {
   importOutcome,
   parseArgs,
   hasLineBreak,
+  unresolvedKeys,
   SECTIONS,
 } from "./setup-credentials-mac.lib.mjs";
 
@@ -355,6 +356,9 @@ if (promptedKeys.some((k) => !existing[k] && defaults[k])) {
 }
 if (envFile) reportTruncated(envFile.truncatedKeys, LEGACY_ENV_PATH);
 
+// Names answered at a prompt (a typed value or :clear). The answer stands, so
+// a different value in ~/.raven/.env is not something still to store.
+const answered = [];
 for (const section of SECTIONS) {
   if (section.header) {
     console.log("");
@@ -364,6 +368,7 @@ for (const section of SECTIONS) {
   for (const [name, label, sensitive] of section.fields) {
     const hint = existing[name] ? " [Enter to keep; :clear to erase]" : defaults[name] ? " [import from .env; :clear to erase]" : "";
     const answer = await prompter.ask(`${label}${hint}`, { sensitive });
+    if (answer) answered.push(name);
     if (!applyAnswer(record, name, answer)) {
       console.log(`  ${name} was not changed: the value contains a line break.`);
     }
@@ -407,7 +412,9 @@ reportMultiline([...multilineDefaults, ...carried.multiline]);
 console.log("");
 console.log("Next steps:");
 console.log("  - Run this script again with --verify to confirm the stored keys.");
+// The file may only be deleted when nothing in it is missing from the saved
+// record: skipped values, and values that differ from a stored one that won.
 reportLegacyFile(
   LEGACY_ENV_PATH,
-  importOutcome([...(envFile?.truncatedKeys ?? []), ...multilineDefaults, ...carried.multiline]),
+  importOutcome(envFile?.truncatedKeys ?? [], unresolvedKeys(envValues, carried.record, answered)),
 );

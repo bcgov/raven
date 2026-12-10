@@ -106,10 +106,18 @@ function Stop-IfStoreUnreadable {
 function Save-Store($table) {
     $encrypted = [ordered]@{}
     foreach ($name in $table.Keys) { $encrypted[$name] = Protect-String $table[$name] }
-    if (-not (Test-Path $CredDir)) {
-        New-Item -ItemType Directory -Path $CredDir -Force | Out-Null
+    # A failed write must stop the run: the callers go on to report success
+    # and may advise deleting the plain-text copy.
+    try {
+        if (-not (Test-Path $CredDir)) {
+            New-Item -ItemType Directory -Path $CredDir -Force -ErrorAction Stop | Out-Null
+        }
+        $encrypted | ConvertTo-Json | Set-Content $CredFile -Encoding UTF8 -ErrorAction Stop
+    } catch {
+        Write-Host "Error: could not write ${CredFile}: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host "Nothing was stored."
+        exit 1
     }
-    $encrypted | ConvertTo-Json | Set-Content $CredFile -Encoding UTF8
 
     # Restrict permissions: remove inherited ACEs, grant only the current user full control
     # icacls is used instead of Set-Acl to avoid requiring SeSecurityPrivilege
@@ -360,13 +368,15 @@ if ($existing.Count -gt 0) {
 # carried into the encrypted file as they are. Stored values win.
 $legacy = Read-EnvFile $LegacyEnv
 $fromEnv = @()
-$legacySkipped = @()
+$legacyMultiline = @()
+# Names answered at a prompt (a typed value or :clear): the answer stands, so
+# a different value in the plain-text file is not something still to store.
+$script:Answered = @()
 if ($null -ne $legacy) {
     Write-Truncated $legacy.Truncated $LegacyEnv
-    $legacySkipped += @($legacy.Truncated)
     foreach ($name in $legacy.Values.Keys) {
         $value = $legacy.Values[$name]
-        if ((Test-SettingName $name) -and (Test-LineBreak $value)) { $legacySkipped += $name; continue }
+        if ((Test-SettingName $name) -and (Test-LineBreak $value)) { $legacyMultiline += $name; continue }
         if ((Test-SettingName $name) -and -not [string]::IsNullOrEmpty($value) -and -not $existing.Contains($name)) {
             $existing[$name] = $value
             $fromEnv += $name
@@ -392,9 +402,10 @@ function Prompt-Value([string]$name, [string]$prompt, [bool]$isSensitive = $fals
                 [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
             }
         } else { $current }
+        if ($sec.Length -gt 0) { $script:Answered += $name }
     } else {
         $plain = Read-Host "${prompt}${hint}"
-        if ([string]::IsNullOrEmpty($plain)) { $plain = $current }
+        if ([string]::IsNullOrEmpty($plain)) { $plain = $current } else { $script:Answered += $name }
     }
     if ($plain -ceq ":clear") {
         $existing.Remove($name)
@@ -548,5 +559,20 @@ Write-Host "Credentials saved to: $CredFile" -ForegroundColor Green
 Write-Host "The file is DPAPI-encrypted and restricted to your Windows account." -ForegroundColor Green
 Write-Host ""
 Write-Host "Run this script again with -Verify to confirm decryption works."
-Write-Multiline @($legacySkipped | Where-Object { @($legacy.Truncated) -notcontains $_ })
-Write-LegacyAdvice $LegacyEnv $legacySkipped
+Write-Multiline $legacyMultiline
+
+# What the plain-text file still holds that is not stored: values that were
+# skipped, and values that differ from the stored one (the stored one won).
+$pending = @()
+if ($null -ne $legacy) {
+    $pending += @($legacy.Truncated) + $legacyMultiline
+    foreach ($name in $legacy.Values.Keys) {
+        $value = $legacy.Values[$name]
+        if ((Test-SettingName $name) -and -not [string]::IsNullOrEmpty($value) -and
+            ($script:Answered -notcontains $name) -and ($pending -notcontains $name) -and
+            ($creds[$name] -cne $value)) {
+            $pending += $name
+        }
+    }
+}
+Write-LegacyAdvice $LegacyEnv $pending

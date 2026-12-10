@@ -10,6 +10,7 @@ import {
   importOutcome,
   parseArgs,
   hasLineBreak,
+  unresolvedKeys,
 } from "./setup-credentials-mac.lib.mjs";
 
 describe("mask", () => {
@@ -296,5 +297,21 @@ describe("values that contain a line break", () => {
   it("make an import partial, so the file is not offered for deletion", () => {
     const { multiline } = mergeEnvFile({}, { MULTI: "a\nb" });
     expect(importOutcome(multiline)).toEqual({ complete: false, pending: ["MULTI"], exitCode: 1 });
+  });
+});
+
+describe("unresolvedKeys", () => {
+  it("names file values that are not what ended up stored", () => {
+    const file = { SAME: "x", DIFF: "file", MISSING: "m", EMPTY: "", "bad-name": "v" };
+    expect(unresolvedKeys(file, { SAME: "x", DIFF: "stored" })).toEqual(["DIFF", "MISSING"]);
+  });
+
+  it("leaves out settings the user answered at a prompt", () => {
+    expect(unresolvedKeys({ TYPED: "file", CLEARED: "file" }, { TYPED: "typed" }, ["TYPED", "CLEARED"])).toEqual([]);
+  });
+
+  it("keeps the plain-text file when a stored value won over a different file value", () => {
+    const pending = unresolvedKeys({ RATE_LIMIT: "5" }, { RATE_LIMIT: "2" });
+    expect(importOutcome([], pending)).toEqual({ complete: false, pending: ["RATE_LIMIT"], exitCode: 0 });
   });
 });

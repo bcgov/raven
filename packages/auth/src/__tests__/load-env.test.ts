@@ -164,7 +164,7 @@ describe("loadDpapi", () => {
 
     expect(() => loadDpapi({ path: dpapiFile(), exec, warn })).not.toThrow();
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0][0]).toContain("could not be decrypted");
+    expect(warn.mock.calls[0][0]).toContain("could not be read or decrypted");
     expect(warn.mock.calls[0][0]).toContain("-Verify");
   });
 

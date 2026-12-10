@@ -416,17 +416,19 @@ function writeGenerations(service: string, generations: string[], exec: Keychain
 }
 
 /**
- * Remove every piece of one generation. Pieces are numbered from 1 without
- * gaps, so the first missing one ends the walk. Returns false when a piece
- * could not be removed and may still exist.
+ * Remove every piece of one generation. Returns false when a piece could not
+ * be removed and may still exist.
+ *
+ * Every slot is tried, not only up to the first missing one: an earlier
+ * attempt may have removed piece 1 and then failed on piece 2, and stopping
+ * at the gap would leave the later pieces behind while reporting success.
  */
 function deleteGeneration(service: string, generation: string, exec: KeychainExec): boolean {
+  let removedAll = true;
   for (let i = 1; i <= MAX_CHUNKS; i++) {
-    const result = deleteKeychainValue(service, chunkAccount(generation, i), exec);
-    if (result === "failed") return false;
-    if (result === "absent") break;
+    if (deleteKeychainValue(service, chunkAccount(generation, i), exec) === "failed") removedAll = false;
   }
-  return true;
+  return removedAll;
 }
 
 /**
@@ -618,9 +620,10 @@ const DPAPI_FAILED_PREFIX = "!failed=";
  * merge the resulting key=value pairs into process.env.
  *
  * Silent when the file does not exist (setup-credentials.ps1 has not been
- * run). When the file exists but PowerShell fails, or individual values
- * cannot be decrypted (the file was created by another user or on another
- * machine), the failure is reported through `warn` — never thrown.
+ * run). When the file exists but is empty or not a JSON object, when
+ * PowerShell fails, or when individual values cannot be decrypted (the file
+ * was created by another user or on another machine), the failure is
+ * reported through `warn` — never thrown.
  *
  * Each value is only written into process.env when the key is NOT already
  * set, preserving the explicit-env-var-wins contract.
@@ -637,7 +640,8 @@ export function loadDpapi(
   // Using -EncodedCommand avoids quoting issues with special characters in the path.
   const psScript = `
 $file = '${dpapiPath.replace(/'/g, "''")}';
-$data = Get-Content $file -Raw | ConvertFrom-Json;
+try { $data = Get-Content $file -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop } catch { exit 1 };
+if ($data -isnot [System.Management.Automation.PSCustomObject]) { exit 1 };
 foreach ($prop in $data.PSObject.Properties) {
   try {
     $sec  = ConvertTo-SecureString $prop.Value;
@@ -662,8 +666,8 @@ foreach ($prop in $data.PSObject.Properties) {
     });
   } catch {
     warn(
-      `[raven] Stored credentials were not loaded: ${dpapiPath} could not be decrypted ` +
-        `(PowerShell failed or is unavailable). ${verifyHint}`,
+      `[raven] Stored credentials were not loaded: ${dpapiPath} could not be read or decrypted ` +
+        `(the file is empty or damaged, or PowerShell failed or is unavailable). ${verifyHint}`,
     );
     return;
   }
@@ -684,7 +688,7 @@ foreach ($prop in $data.PSObject.Properties) {
   }
   if (failed.length > 0) {
     warn(
-      `[raven] ${failed.length} stored value(s) in ${dpapiPath} could not be decrypted ` +
+      `[raven] ${failed.length} stored value(s) in ${dpapiPath} could not be read or decrypted ` +
         `(${failed.join(", ")}). The file was probably created by another Windows user or on ` +
         `another machine; run the setup script again. ${verifyHint}`,
     );
