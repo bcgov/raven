@@ -190,11 +190,15 @@ use `:clear` explicitly to store an empty value.
 
 > **macOS, large records:** the keychain holds about 3 KB of settings per item, so a larger record is kept in several items under the same service name. Use `--clear` to remove them all. RAVEN builds older than this change cannot read a record stored in several items.
 
-> **Concurrent macOS setup:** writes and clears share a per-service lock and
-> wait up to 30 seconds before reporting `credential-store-busy`. A crashed
-> writer can leave `~/.raven/<service>.keychain.lock` (the default service is
-> `raven`); its contents identify the owner PID. Remove that lock only after
-> confirming the owner has exited. Never remove a live writer's lock.
+> **Concurrent setup:** rereading stored settings, checking for conflicting
+> edits, merging changed keys and saving share one store lock with writes and
+> clears. Edits to different keys are preserved; an intervening edit to the
+> same key reports `credential-store-changed`. Updates wait up to 30 seconds
+> before reporting `credential-store-busy`. A crashed writer can leave
+> `~/.raven/<service>.keychain.lock` on macOS (default service: `raven`) or
+> `~/.raven/.env.dpapi.lock` on Windows. Its contents identify the owner PID.
+> Remove that lock only after confirming the owner has exited. Never remove a
+> live writer's lock.
 
 > **Unreadable stores:** editing and importing stop without replacing a store
 > that cannot be read in full. Windows DPAPI binds the file to the Windows

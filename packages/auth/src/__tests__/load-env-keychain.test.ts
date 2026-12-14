@@ -9,6 +9,7 @@ import {
   loadKeychain,
   readKeychainRecord,
   writeKeychainRecord,
+  updateKeychainRecord,
   clearKeychainRecord,
   setKeychainEntry,
   deleteKeychainEntry,
@@ -402,7 +403,7 @@ describe("records larger than one keychain item", () => {
     SPO_FEDAUTH: "f".repeat(4000),
   });
 
-  it.each(["write", "clear"])("waits for another process before a chunked %s", async (operation) => {
+  it.each(["write", "clear", "update"])("waits for another process before a chunked %s", async (operation) => {
     const { exec } = fakeKeychain();
     writeKeychainRecord(big(), exec);
     const lock = join(testHome.path, ".raven", "raven.keychain.lock");
@@ -437,6 +438,12 @@ describe("records larger than one keychain item", () => {
       if (operation === "write") {
         writeKeychainRecord({ ...big(), EXTRA: "new" }, guarded);
         expect(readKeychainRecord(exec)).toEqual({ ...big(), EXTRA: "new" });
+      } else if (operation === "update") {
+        updateKeychainRecord((current) => {
+          expect(existsSync(lock)).toBe(true);
+          return { ...current, EXTRA: "new" };
+        }, guarded);
+        expect(readKeychainRecord(exec)).toEqual({ ...big(), EXTRA: "new" });
       } else {
         expect(clearKeychainRecord(guarded)).toBe(true);
         expect(readKeychainRecord(exec)).toBeNull();
@@ -445,6 +452,17 @@ describe("records larger than one keychain item", () => {
       await exited;
     }
     expect(existsSync(lock)).toBe(false);
+  });
+
+  it("preserves the record and releases the transaction lock on a rejected update", () => {
+    const { exec } = fakeKeychain();
+    writeKeychainRecord(big(), exec);
+    exec.mockClear();
+    expect(() => updateKeychainRecord(() => { throw new Error("conflicting edit"); }, exec))
+      .toThrow("conflicting edit");
+    expect(exec.mock.calls.filter(([, args]) => args[0] === "-i")).toHaveLength(0);
+    expect(readKeychainRecord(exec)).toEqual(big());
+    expect(existsSync(join(testHome.path, ".raven", "raven.keychain.lock"))).toBe(false);
   });
 
   it("round-trips a record that does not fit in one `security -i` command", () => {

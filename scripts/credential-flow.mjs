@@ -50,7 +50,6 @@ function runtimeModules() {
 export async function credentialStore() {
   const modules = runtimeModules();
   const auth = await import(modules.url);
-  const dpapiPath = join(homedir(), ".raven", ".env.dpapi");
   const readStored = () => {
     if (process.platform === "win32") return auth.readDpapiRecord();
     if (process.platform === "darwin") return auth.readKeychainRecord();
@@ -76,15 +75,17 @@ export async function credentialStore() {
     },
     write(record, keys) {
       requireStore();
-      const current = readStored() ?? {};
-      if (keys.some((key) => original[key] !== current[key])) throw new CredentialFlowError("credential-store-changed");
-      const merged = { ...current };
-      for (const key of keys) {
-        if (Object.hasOwn(record, key)) merged[key] = record[key];
-        else delete merged[key];
-      }
-      if (process.platform === "win32") auth.writeDpapiRecord(merged);
-      else if (process.platform === "darwin") auth.writeKeychainRecord(merged);
+      const merge = (current) => {
+        if (keys.some((key) => original[key] !== current[key])) throw new CredentialFlowError("credential-store-changed");
+        const merged = { ...current };
+        for (const key of keys) {
+          if (Object.hasOwn(record, key)) merged[key] = record[key];
+          else delete merged[key];
+        }
+        return merged;
+      };
+      if (process.platform === "win32") auth.updateDpapiRecord(merge);
+      else if (process.platform === "darwin") auth.updateKeychainRecord(merge);
     },
     import(path = join(homedir(), ".raven", ".env")) {
       requireStore();
@@ -105,9 +106,7 @@ export async function credentialStore() {
     clear() {
       requireStore();
       if (process.platform === "darwin") return auth.clearKeychainRecord();
-      if (!existsSync(dpapiPath)) return false;
-      unlinkSync(dpapiPath);
-      return true;
+      return auth.clearDpapiRecord();
     },
   };
 }

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +11,8 @@ import {
   loadEnvVar,
   readLegacyEnvFile,
   readDpapiRecord,
+  updateDpapiRecord,
+  type DpapiExec,
 } from "../load-env.js";
 
 const TEST_VARS = ["RAVEN_TEST_VAR", "RAVEN_TEST_OTHER"];
@@ -65,6 +67,36 @@ describe("complete DPAPI reads", () => {
       expect(() => readDpapiRecord(exec, path)).toThrow("DPAPI credential store");
     },
   );
+});
+
+describe("DPAPI record transactions", () => {
+  it("holds one lock during the reread, merge and encrypted write", () => {
+    const path = join(scratchHome({ ".env.dpapi": "{}" }), ".raven", ".env.dpapi");
+    const exec = vi.fn<DpapiExec>((_command, _args, options) => {
+      expect(existsSync(`${path}.lock`)).toBe(true);
+      return options.input ? "" : dpapiLine("RAVEN_TEST_VAR", "current");
+    });
+    updateDpapiRecord((current) => {
+      expect(existsSync(`${path}.lock`)).toBe(true);
+      return { ...current, RAVEN_TEST_OTHER: "updated" };
+    }, exec, path);
+    const writes = exec.mock.calls.filter(([, , options]) => options.input !== undefined);
+    expect(writes).toHaveLength(1);
+    expect(JSON.parse(writes[0]![2].input!)).toEqual({
+      RAVEN_TEST_VAR: "current", RAVEN_TEST_OTHER: "updated",
+    });
+    expect(existsSync(`${path}.lock`)).toBe(false);
+  });
+
+  it("does not write an unreadable record and releases its transaction lock", () => {
+    const path = join(scratchHome({ ".env.dpapi": "{}" }), ".raven", ".env.dpapi");
+    const exec = vi.fn<DpapiExec>(() => { throw new Error("unreadable store"); });
+    expect(() => updateDpapiRecord((current) => ({ ...current, RAVEN_TEST_VAR: "new" }), exec, path))
+      .toThrow("DPAPI credential store");
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(readFileSync(path, "utf8")).toBe("{}");
+    expect(existsSync(`${path}.lock`)).toBe(false);
+  });
 });
 
 describe("loadEnv", () => {

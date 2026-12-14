@@ -1,5 +1,5 @@
 import { parse } from "dotenv";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
@@ -452,9 +452,11 @@ function deleteGeneration(service: string, generation: string, exec: KeychainExe
 }
 
 function withKeychainLock<T>(service: string, update: () => T): T {
-  const directory = join(homedir(), ".raven");
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const path = join(directory, `${service}.keychain.lock`);
+  return withCredentialLock(join(homedir(), ".raven", `${service}.keychain.lock`), update);
+}
+
+function withCredentialLock<T>(path: string, update: () => T): T {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const deadline = performance.now() + 30_000;
   const wait = new Int32Array(new SharedArrayBuffer(4));
   let fd: number;
@@ -498,6 +500,18 @@ export function writeKeychainRecord(
 ): void {
   const service = keychainService(); // throws before exec on an invalid service name
   withKeychainLock(service, () => writeKeychainRecordUnlocked(record, service, exec));
+}
+
+/** Reread, validate and update a keychain record under the same lock as writes and clears. */
+export function updateKeychainRecord(
+  update: (current: Record<string, string>) => Record<string, string>,
+  exec: KeychainExec = execFileSync as unknown as KeychainExec,
+): void {
+  const service = keychainService();
+  withKeychainLock(service, () => {
+    const record = update(readKeychainRecord(exec) ?? {});
+    writeKeychainRecordUnlocked(record, service, exec);
+  });
 }
 
 function addChunkedKeychainValue(
@@ -764,6 +778,31 @@ export function writeDpapiRecord(
   exec: DpapiExec = execFileSync,
   path = join(homedir(), ".raven", ".env.dpapi"),
 ): void {
+  withCredentialLock(`${path}.lock`, () => writeDpapiRecordUnlocked(record, exec, path));
+}
+
+/** Reread, validate and update a DPAPI record without an intervening write or clear. */
+export function updateDpapiRecord(
+  update: (current: Record<string, string>) => Record<string, string>,
+  exec: DpapiExec = execFileSync,
+  path = join(homedir(), ".raven", ".env.dpapi"),
+): void {
+  withCredentialLock(`${path}.lock`, () => {
+    const record = update(readDpapiRecord(exec, path) ?? {});
+    writeDpapiRecordUnlocked(record, exec, path);
+  });
+}
+
+/** Clear DPAPI storage under the same lock as updates and whole-record writes. */
+export function clearDpapiRecord(path = join(homedir(), ".raven", ".env.dpapi")): boolean {
+  return withCredentialLock(`${path}.lock`, () => {
+    if (!existsSync(path)) return false;
+    unlinkSync(path);
+    return true;
+  });
+}
+
+function writeDpapiRecordUnlocked(record: Record<string, string>, exec: DpapiExec, path: string): void {
   const script = String.raw`
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)

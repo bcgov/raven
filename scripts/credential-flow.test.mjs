@@ -424,6 +424,60 @@ it("keeps legacy offline inspection distinct from network verification and rejec
     ? "credential-store-unsupported" : "interactive-terminal-required");
 });
 
+it.each([
+  ["win32", "OTHER"], ["darwin", "OTHER"],
+  ["win32", "EDITED"], ["darwin", "EDITED"],
+])("handles a concurrent %s edit to %s at the store transaction boundary", (platform, changedKey) => {
+  const directory = mkdtempSync(join(tmpdir(), "raven-transaction-"));
+  const scripts = join(directory, "scripts");
+  const auth = join(directory, "packages", "auth", "dist", "load-env.js");
+  try {
+    mkdirSync(scripts);
+    mkdirSync(dirname(auth), { recursive: true });
+    for (const name of ["credential-flow.mjs", "setup-credentials.lib.mjs", "setup-credentials-mac.lib.mjs"]) {
+      copyFileSync(fileURLToPath(new URL(name, import.meta.url)), join(scripts, name));
+    }
+    writeFileSync(auth, `
+      let record = { EDITED: "original", KEPT: "retained" };
+      const interleave = () => { record[${JSON.stringify(changedKey)}] = "concurrent"; };
+      export const readDpapiRecord = () => ({ ...record });
+      export function writeDpapiRecord(next) {
+        interleave();
+        record = next;
+      }
+      export function updateDpapiRecord(update) {
+        interleave();
+        record = update({ ...record });
+      }
+      export const readKeychainRecord = readDpapiRecord;
+      export const writeKeychainRecord = writeDpapiRecord;
+      export const updateKeychainRecord = updateDpapiRecord;
+      export const snapshot = () => record;
+    `);
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      import { pathToFileURL } from "node:url";
+      Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} });
+      const [helper, auth] = process.argv.slice(1);
+      process.argv[1] = "fixture-runner.mjs";
+      const { credentialStore } = await import(pathToFileURL(helper));
+      const { snapshot } = await import(pathToFileURL(auth));
+      const store = await credentialStore();
+      const { stored } = store.read();
+      stored.EDITED = "requested";
+      let error = null;
+      try { store.write(stored, ["EDITED"]); }
+      catch (failure) { error = failure.code ?? failure.message; }
+      console.log(JSON.stringify({ error, record: snapshot() }));
+    `, join(scripts, "credential-flow.mjs"), auth], { encoding: "utf8", timeout: 10000 });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(changedKey === "EDITED"
+      ? { error: "credential-store-changed", record: { EDITED: "concurrent", KEPT: "retained" } }
+      : { error: null, record: { EDITED: "requested", KEPT: "retained", OTHER: "concurrent" } });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it.skipIf(process.platform !== "win32")("runs the Windows wrapper when multiple Node installations are on PATH", () => {
   const directory = mkdtempSync(join(tmpdir(), "raven-node-path-"));
   try {
@@ -487,14 +541,14 @@ it.skipIf(!["win32", "linux"].includes(process.platform))("never consumes a left
 
 it.skipIf(process.platform !== "win32")("round-trips setup credentials through the shared DPAPI loader and legacy inspection", async () => {
   const directory = mkdtempSync(join(tmpdir(), "raven-dpapi-test-"));
-  const { readDpapiRecord, writeDpapiRecord, loadDpapi } =
+  const { readDpapiRecord, writeDpapiRecord, updateDpapiRecord, clearDpapiRecord, loadDpapi } =
     await import(new URL("../packages/auth/dist/load-env.js", import.meta.url));
   const path = join(directory, ".raven", ".env.dpapi");
   try {
     const expected = { RAVEN_TEST_DPAPI_TOKEN: "synthetic-\u0061\u0313-\u1403-\u00e9-e\u0301-\u{1f985}\nnext-line", RAVEN_TEST_DPAPI_CLEAR: "" };
     writeDpapiRecord(expected, undefined, path);
     expect(readDpapiRecord(undefined, path)).toEqual(expected);
-    writeDpapiRecord({ ...expected, RAVEN_TEST_DPAPI_EXTRA: "updated" }, undefined, path);
+    updateDpapiRecord((current) => ({ ...current, RAVEN_TEST_DPAPI_EXTRA: "updated" }), undefined, path);
     expect(readDpapiRecord(undefined, path)).toEqual({ ...expected, RAVEN_TEST_DPAPI_EXTRA: "updated" });
     writeDpapiRecord(expected, undefined, path);
     loadDpapi({ path });
@@ -530,6 +584,8 @@ it.skipIf(process.platform !== "win32")("round-trips setup credentials through t
       expect(() => readDpapiRecord(undefined, path)).toThrow("DPAPI credential store");
       expect(readFileSync(path, "utf8")).toBe(corrupt);
     }
+    expect(clearDpapiRecord(path)).toBe(true);
+    expect(clearDpapiRecord(path)).toBe(false);
   } finally {
     delete process.env.RAVEN_TEST_DPAPI_TOKEN;
     delete process.env.RAVEN_TEST_DPAPI_CLEAR;
