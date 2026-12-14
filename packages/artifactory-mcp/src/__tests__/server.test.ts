@@ -54,12 +54,11 @@ describe("Artifactory MCP server", () => {
     }
   });
 
-  it("includes Artifactory credentials in the Windows DPAPI setup script", async () => {
-    const script = await readFile(new URL("../../../../scripts/setup-credentials.ps1", import.meta.url), "utf8");
-
+  it("includes Artifactory credentials in the shared setup catalog", async () => {
+    const { groups }: { groups: Record<string, { key: string }[]> } =
+      await import(new URL("../../../../scripts/setup-credentials.lib.mjs", import.meta.url).href);
     for (const key of ["ARTIFACTORY_URL", "ARTIFACTORY_EMAIL", "ARTIFACTORY_PASSWORD"]) {
-      expect(script).toContain(`Prompt-Value "${key}"`);
-      expect(script).toContain(`$creds["${key}"]`);
+      expect(groups.artifactory.some((field) => field.key === key)).toBe(true);
     }
   });
 

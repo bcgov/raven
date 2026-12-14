@@ -1,48 +1,23 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { KEY_PATTERN, SECTIONS, SENSITIVE_PATTERN } from "./setup-credentials-mac.lib.mjs";
 
-// The Windows script cannot import the shared prompt list, so this test reads
-// its source and fails when the two setup scripts drift apart.
-const ps1 = readFileSync(new URL("./setup-credentials.ps1", import.meta.url), "utf-8");
+const script = (name) => fileURLToPath(new URL(name, import.meta.url));
+const describeHelper = (command, args) => {
+  const result = spawnSync(command, args, { encoding: "utf8", timeout: 15000 });
+  expect(result.status, result.stderr).toBe(0);
+  return JSON.parse(result.stdout);
+};
 
-/** [name, sensitive] for every Prompt-Value call, in file order. */
-const windowsPrompts = [...ps1.matchAll(/=\s*Prompt-Value\s+"([A-Z0-9_]+)"\s+"[^"]*"(\s+-isSensitive\s+\$true)?/g)].map(
-  ([, name, sensitive]) => [name, Boolean(sensitive)],
-);
-const macPrompts = SECTIONS.flatMap((section) => section.fields.map(([name, , sensitive]) => [name, sensitive]));
-
-/** The single-quoted regex a PowerShell function matches its argument against. */
-function ps1Pattern(functionName) {
-  const body = new RegExp(`function ${functionName}\\b[^}]*-cmatch '([^']+)'`).exec(ps1);
-  return body?.[1];
-}
-
-describe("setup script parity (macOS and Windows)", () => {
-  it("prompts for the same settings, in the same order, with the same sensitive flags", () => {
-    expect(windowsPrompts.length).toBeGreaterThan(0);
-    expect(windowsPrompts).toEqual(macPrompts);
+describe("shared credential entrypoints", () => {
+  it("uses the same capability contract through the macOS wrapper", () => {
+    expect(describeHelper(process.execPath, [script("setup-credentials-mac.mjs"), "describe"]))
+      .toEqual(describeHelper(process.execPath, [script("credential-flow.mjs"), "describe"]));
   });
 
-  it("stores every setting the Windows script prompts for", () => {
-    const saved = new Set([...ps1.matchAll(/\$creds\["([A-Z0-9_]+)"\]\s*=/g)].map(([, name]) => name));
-    expect(windowsPrompts.map(([name]) => name).filter((name) => !saved.has(name))).toEqual([]);
-  });
-
-  it("hides typed input for exactly the names the sensitive pattern covers", () => {
-    for (const [name, sensitive] of macPrompts) {
-      expect([name, SENSITIVE_PATTERN.test(name)]).toEqual([name, sensitive]);
-    }
-  });
-
-  it("uses the same sensitive-name and setting-name patterns", () => {
-    expect(ps1Pattern("Test-SensitiveName")).toBe(SENSITIVE_PATTERN.source);
-    expect(ps1Pattern("Test-SettingName")).toBe(KEY_PATTERN.source);
-  });
-
-  it("offers the same modes", () => {
-    for (const flag of ["-Verify", "-ImportEnv", "-Set", "-Unset"]) {
-      expect(ps1).toContain(`setup-credentials.ps1 ${flag}`);
-    }
+  it.skipIf(process.platform !== "win32")("uses the same catalog and actions through Windows PowerShell", () => {
+    expect(describeHelper("powershell.exe", ["-NoProfile", "-NonInteractive", "-File",
+      script("setup-credentials.ps1"), "-Action", "describe"]))
+      .toEqual(describeHelper(process.execPath, [script("credential-flow.mjs"), "describe"]));
   });
 });

@@ -113,37 +113,93 @@ npm run build
 
 ### 2. Configure Authentication
 
-RAVEN keeps its settings and credentials in your operating system's credential store: the login keychain on macOS, a DPAPI-encrypted file on Windows. Run the setup script and answer the prompts. Leave a prompt blank to skip it.
+RAVEN keeps settings and credentials in the login keychain on macOS or a
+DPAPI-encrypted file on Windows. Both platform entrypoints use one shared
+Node workflow. Release bundles include these scripts and Node; source
+checkouts need Node on PATH and a completed build.
 
 ```bash
 # macOS
-node scripts/setup-credentials-mac.mjs
+node scripts/setup-credentials-mac.mjs --servers ado,sonar,github,jarvis,rfcbuddy
 ```
 
 ```powershell
 # Windows
-powershell -ExecutionPolicy Bypass -File scripts\setup-credentials.ps1
+powershell -ExecutionPolicy Bypass -File scripts\setup-credentials.ps1 -Servers ado,sonar,github,jarvis,rfcbuddy
 ```
 
-Both scripts are included under `scripts/` in platform release bundles. Press Enter to keep a stored value, or type `:clear` at its prompt (including secret prompts) to erase it. Atlassian fields are optional.
+Run credential entry in your own interactive terminal, not an agent-captured
+shell. `--servers` / `-Servers` limits prompts to selected integrations;
+servers sharing credentials share one group of prompts. Omit the selection
+to offer all integrations, including SSH-key and dashboard email settings.
+Initial setup offers required and clearly labelled optional fields.
+Leave an unconfigured integration blank to skip it during unscoped setup.
+Atlassian email/password are optional for browser authentication; supply both
+for dedicated authentication.
+
+Enter keeps a stored value or skips an unset optional field. `:clear` stores
+an empty value for that key. Clearing an optional override restores its default
+or next alias; clearing a required field leaves that server unready.
+Stored empty values remain available to inspection but are not exported into the
+server environment.
+Other aliases and explicit shell/client environment overrides remain active.
+Supplying a dependent credential reopens its cleared prerequisite; enter
+`:clear` again to acknowledge leaving it unready.
+Ctrl+C, EOF, or closing the terminal cancels without saving.
+
+Repair a selected field without re-entering unrelated credentials:
+
+```bash
+node scripts/credential-flow.mjs edit --servers jarvis --fields JARVIS_TOKEN
+node scripts/credential-flow.mjs check --servers jarvis
+node scripts/credential-flow.mjs verify --servers jarvis
+```
+
+| Action | Effect |
+|--------|--------|
+| No action / `edit` | Edit selected groups, or all integrations when unscoped. `--fields` repairs named fields and invalid dependencies; no provider calls or client-config writes. |
+| `inspect` / legacy `--verify` | Offline stored-key inspection: names and `set`/`cleared` status, never values. Missing or unreadable stores fail. |
+| `check --servers ...` | Validate stored settings plus explicit environment overrides without contacting providers; exit 2 if invalid. |
+| `verify --servers ...` | Bounded read-only MCP/provider checks; exit 2 if any server remains unverified. No scans or browser sign-in. |
+| `describe` / `help` | Show the versioned capability contract without reading credentials, or explain actions and prompt semantics. |
+
+Windows accepts `-Action`, `-Servers`, and `-Fields`; `-Verify` remains offline
+inspection, while `-Action verify` performs network checks. The Node scripts
+use action-first `verify` for network checks and `--verify` for offline inspection.
+Values never belong in command arguments.
+
+Verification returns per-server status, not provider data. Servers without a
+safe automatic probe report `auth-pending-client`; complete an approved
+read-only operation in the actual client. RFC Buddy search is never a setup
+probe because it changes a baseline. Installation is independent of
+authentication: repairing a token or URL must not reinstall or delete the runtime.
 
 | To | macOS | Windows |
 |----|-------|---------|
-| List what is stored, values masked | `--verify` | `-Verify` |
+| List stored names and set/cleared status | `--verify` | `-Verify` |
 | Store one setting that has no prompt | `--set NAME` | `-Set NAME` |
 | Remove one setting | `--unset NAME` | `-Unset NAME` |
 | Import a plain-text `.env` file | `--import-env [file]` | `-ImportEnv [-EnvFile file]` |
-| Remove everything stored | `--clear` | delete `~/.raven/.env.dpapi` |
+| Remove everything stored, after confirmation | `--clear` | `-Clear` |
 
 The setting names are listed in [`.env.example`](.env.example). An environment variable of the same name always wins over the stored value. Values are prompted, never passed on the command line.
+For single-setting `--set` / `-Set`, a blank answer fails without saving;
+use `:clear` explicitly to store an empty value.
 
 > **Upgrading from `~/.raven/.env`:** RAVEN no longer reads that file on any platform. Run the setup script once with `--import-env` (macOS) or `-ImportEnv` (Windows), check the result with `--verify` or `-Verify`, then delete the file. Until you do, each server prints a reminder on startup and reports its credentials as missing. If the import says it skipped a value, keep the file until you have stored that value with `--set NAME` or `-Set NAME`. A value that contains a line break is never stored.
 
 > **macOS, large records:** the keychain holds about 3 KB of settings per item, so a larger record is kept in several items under the same service name. Use `--clear` to remove them all. RAVEN builds older than this change cannot read a record stored in several items.
 
-> **Windows, unreadable store:** the DPAPI file can only be decrypted by the Windows account that wrote it, on the same machine. If the setup script finds a stored value it cannot decrypt, `-ImportEnv`, `-Set` and `-Unset` stop and leave the file unchanged. To replace the file, run the script with no arguments and answer `yes` to the overwrite question.
+> **Unreadable stores:** editing and importing stop without replacing a store
+> that cannot be read in full. Windows DPAPI binds the file to the Windows
+> account and machine that wrote it. Preserve an unreadable file for recovery;
+> use explicit, confirmed `-Clear` / `--clear` only when you intend to discard
+> stored settings.
 
-> **Linux:** there is no credential-store integration. Provide the settings as environment variables. A `~/.raven/.env` file is no longer read.
+> **Linux:** provide settings as explicit environment variables. `check` and
+> `verify` are available; credential-store actions are unsupported. No platform
+> reads or writes `~/.raven/.env` automatically. Only an explicit import reads
+> a legacy file, and it never deletes that file.
 
 In the rest of this document, a block of `NAME=value` lines lists settings to store this way; it is not a file to create.
 
@@ -170,7 +226,7 @@ ADO_DEFAULT_PROJECT=<default team project name>
 # ADO_API_VERSION=6.0
 ```
 
-For Cloud, keep `ADO_BASE_URL` at the host root; put the organization only in `ADO_DEFAULT_COLLECTION` (or a tool's `collection` argument). Supplying it in both places duplicates the path. Work-item comments use the documented preview API on 6.0/7.0/7.1; older API versions do not support comment operations in this client.
+For Cloud, keep `ADO_BASE_URL` at the host root; put the organization only in `ADO_DEFAULT_COLLECTION` (or a tool's `collection` argument). Setup and verification require `ADO_DEFAULT_COLLECTION` for Cloud. Supplying it in both places duplicates the path. Work-item comments use the documented preview API on 6.0/7.0/7.1; older API versions do not support comment operations in this client.
 
 Use `get_work_item_history` with a work item `id` to read field and relationship changes in revision order. It returns 20 updates by default (up to 100); use `skip` to page forward. Long individual values are truncated in the tool output. Use `add_work_item_comment` with `id` and non-empty `text` to post a comment; confirm this write action with the user first. Both tools accept optional `project` and `collection` overrides.
 

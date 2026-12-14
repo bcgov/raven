@@ -42,7 +42,7 @@ function getToken(): string {
 }
 
 function getApiBase(): string {
-  return normalizeApiBaseUrl(process.env.GITHUB_API_URL ?? "https://api.github.com");
+  return normalizeApiBaseUrl(process.env.GITHUB_API_URL || "https://api.github.com");
 }
 
 function getTimeoutMs(): number {

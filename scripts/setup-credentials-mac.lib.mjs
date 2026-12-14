@@ -27,9 +27,8 @@ export const KEY_PATTERN = /^[A-Z][A-Z0-9_]*$/;
 export const SENSITIVE_PATTERN = /PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN|_PAT$|_KEY$|FEDAUTH|RTFA/;
 
 /**
- * True when a value contains a line break. Such a value is never stored: the
- * Windows store is read back one line per setting, so it would be cut short
- * there, and no RAVEN setting needs one. Both setup scripts refuse it.
+ * True when a value contains a line break. Setup refuses these values on
+ * every platform; existing stored values remain readable.
  */
 export function hasLineBreak(value) {
   return /[\r\n]/.test(value);
@@ -133,7 +132,7 @@ export function normalizeAnswer(answer, { sensitive = false } = {}) {
  * refused because it contains a line break (the record is left as it was).
  */
 export function applyAnswer(record, name, answer) {
-  if (answer === ":clear") delete record[name];
+  if (answer === ":clear") record[name] = "";
   else if (answer && hasLineBreak(answer)) return false;
   else if (answer) record[name] = answer;
   return true;
@@ -159,100 +158,3 @@ export function validateRecord(record) {
   }
   return errors;
 }
-
-/**
- * The interactive prompts, in order: [setting name, prompt text, sensitive].
- * scripts/setup-credentials.ps1 asks for the same settings in the same order
- * with the same sensitive flags; setup-credentials-parity.test.mjs fails when
- * the two drift apart. Prompt wording may differ per platform (paths).
- */
-export const SECTIONS = [
-  {
-    header: "Atlassian (leave blank to skip)",
-    fields: [
-      ["ATLASSIAN_BASE_URL", "Atlassian base URL (e.g. https://apps.example.gov.bc.ca)", false],
-      ["ATLASSIAN_EMAIL", "IDIR email (e.g. Jane.Smith@gov.bc.ca)", false],
-      ["ATLASSIAN_PASSWORD", "IDIR password", true],
-      ["SERVER_A_PASSWORD", "_A account password (leave blank to skip)", true],
-    ],
-  },
-  {
-    header: "Azure DevOps (leave blank to skip)",
-    fields: [
-      ["ADO_BASE_URL", "ADO HTTPS base URL (required with PAT; Cloud: https://dev.azure.com)", false],
-      ["ADO_DEFAULT_COLLECTION", "ADO Cloud organization or Server collection (e.g. DefaultCollection)", false],
-      ["ADO_PAT", "ADO Personal Access Token", true],
-      ["ADO_DEFAULT_PROJECT", "ADO default project name (leave blank to skip)", false],
-      ["ADO_API_VERSION", "ADO API version (optional; default 7.1)", false],
-    ],
-  },
-  {
-    header: "Jarvis API (leave blank to skip)",
-    fields: [
-      ["JARVIS_TOKEN", "Jarvis Authorization Token", true],
-      ["JARVIS_BASE_URL", "Jarvis base URL (required with token; e.g. https://jarvis-api.example.gov.bc.ca)", false],
-    ],
-  },
-  {
-    header: "SonarQube (leave blank to skip)",
-    fields: [
-      ["SONARQUBE_URL", "SonarQube HTTPS base URL (required with token; Cloud: https://sonarcloud.io)", false],
-      ["SONARQUBE_TOKEN", "SonarQube user token", true],
-      ["SONAR_SCANNER_BIN", "SonarQube scanner binary path (optional when sonar-scanner is on PATH)", false],
-    ],
-  },
-  {
-    header: "RFC Buddy (leave blank to skip)",
-    fields: [
-      ["RFCBUDDY_URL", "RFC Buddy base URL (e.g. https://rfcbuddy.example.com/api/v1/)", false],
-      ["RFCBUDDY_PAT", "RFC Buddy Personal Access Token (PAT)", true],
-    ],
-  },
-  {
-    header: "Artifactory (leave blank to skip)",
-    fields: [
-      ["ARTIFACTORY_URL", "Internal Artifactory HTTPS base URL", false],
-      ["ARTIFACTORY_EMAIL", "Artifactory IDIR email", false],
-      ["ARTIFACTORY_PASSWORD", "Artifactory IDIR password", true],
-    ],
-  },
-  {
-    header: "Jenkins (leave blank to skip; API token is recommended for writes)",
-    fields: [
-      ["JENKINS_URL", "Jenkins HTTPS base URL (e.g. https://jenkins.example.gov.bc.ca/jenkins)", false],
-      ["JENKINS_USER", "Jenkins username", false],
-      ["JENKINS_TOKEN", "Jenkins API token", true],
-      ["JENKINS_PASSWORD", "Jenkins password (leave blank when using an API token)", true],
-    ],
-  },
-  {
-    header: "GitHub (leave blank to skip)",
-    note: "Required token scopes: security_events, issues, pull_requests, contents, metadata",
-    fields: [
-      ["GITHUB_TOKEN", "GitHub Personal Access Token (PAT)", true],
-      ["GITHUB_API_URL", "GitHub API URL (default: https://api.github.com)", false],
-      ["GITHUB_REPOSITORY_ALLOWLIST", "GitHub repository allow-list (comma-separated, e.g. octo-org/example-repo,octo-org/*)", false],
-      ["GITHUB_ENABLE_AUTOFIX", "Enable GitHub autofix tools? (true/false; default false)", false],
-      ["GITHUB_ENABLE_MERGE", "Enable GitHub PR merge tool? (true/false; default false)", false],
-      ["GITHUB_TIMEOUT_MS", "GitHub request timeout in ms (default 30000)", false],
-    ],
-  },
-  {
-    header: "SSH key authentication for server tools (leave blank to use the _A password everywhere)",
-    fields: [
-      ["SSH_KEY_PATH", "Private key path (e.g. /Users/you/.ssh/id_ed25519)", false],
-      ["SSH_KEY_HOSTS", "Hosts that accept the key (comma-separated, or * for all)", false],
-      ["SSH_KEY_PASSPHRASE", "Key passphrase (leave blank if the key has none)", true],
-    ],
-  },
-  {
-    header: "Email alerts from the server dashboard (leave blank to skip)",
-    fields: [
-      ["SMTP_HOST", "SMTP relay host", false],
-      ["SMTP_PORT", "SMTP port (default 25)", false],
-      ["SMTP_FROM", "From address for alerts", false],
-      ["SMTP_USER", "SMTP username (leave blank for an unauthenticated relay)", false],
-      ["SMTP_PASSWORD", "SMTP password", true],
-    ],
-  },
-];

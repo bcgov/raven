@@ -62,7 +62,7 @@ describe("seedDefaults", () => {
       JARVIS_BASE_URL: "https://from-keychain.example.test",
     });
     applyAnswer(defaults, "JARVIS_BASE_URL", ":clear");
-    expect(defaults).toEqual({ ADO_API_VERSION: "5.1" });
+    expect(defaults).toEqual({ ADO_API_VERSION: "5.1", JARVIS_BASE_URL: "" });
   });
 });
 
@@ -77,13 +77,13 @@ describe("normalizeAnswer", () => {
       applyAnswer(record, "SONAR_SCANNER_BIN", "");
       expect(record.SONAR_SCANNER_BIN).toBe("/old");
       applyAnswer(record, "SONAR_SCANNER_BIN", ":clear");
-      expect(record).toEqual({ EXTRA: "kept" });
+      expect(record).toEqual({ EXTRA: "kept", SONAR_SCANNER_BIN: "" });
     });
 
     it("can erase a sensitive value and set a new one", () => {
       const record = { ATLASSIAN_PASSWORD: "old" };
       applyAnswer(record, "ATLASSIAN_PASSWORD", ":clear");
-      expect(record).toEqual({});
+      expect(record).toEqual({ ATLASSIAN_PASSWORD: "" });
       applyAnswer(record, "ATLASSIAN_PASSWORD", "new");
       expect(record).toEqual({ ATLASSIAN_PASSWORD: "new" });
     });

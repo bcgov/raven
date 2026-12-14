@@ -71,7 +71,7 @@ $r = Invoke-Setup -ImportEnv
 Check "exit code 1, because two values were skipped" ($r.Code -eq 1)
 Check "the encrypted file was created" (Test-Path $Store)
 Check "names the value cut at '#'" ($r.Output -match "RAVEN_TEST_CUT")
-Check "refuses the value with a line break" ($r.Output -match "line break: RAVEN_TEST_ML")
+Check "refuses the value with a line break" ($r.Output -match '"multiline":\["RAVEN_TEST_ML"\]')
 Check "says to keep the plain-text file" ($r.Output -match "Keep .* for now")
 Check "does not print a stored value" (-not ($r.Output -match "alpha|quoted#ok"))
 
@@ -127,7 +127,7 @@ $extra = Join-Path $Scratch "extra.env"
 "RAVEN_TEST_C=gamma" | Set-Content $extra -Encoding ASCII
 $r = Invoke-Setup -ImportEnv -EnvFile $extra
 Check "exit code 0" ($r.Code -eq 0)
-Check "advises deleting the imported file" ($r.Output -match "Remove-Item")
+Check "advises deleting the imported file" ($r.Output -match "then delete the imported file")
 
 # --- 7. A store that cannot be read in full is never overwritten -------------
 Write-Host "7. Unreadable value"
@@ -145,7 +145,7 @@ Check "-ImportEnv stops with exit code 1" ($r.Code -eq 1)
 Check "the file is unchanged" ((Get-StoreHash) -eq $before)
 
 $r = Invoke-Setup -Verify
-Check "-Verify reports the failed value" ($r.Output -match "RAVEN_TEST_B: \[decryption failed")
+Check "-Verify reports failure and names the failed value" (($r.Code -eq 1) -and ($r.Output -match '"failedKeys":\["RAVEN_TEST_B"\]'))
 Test-Loader "the loader warns about it and still loads the rest" @{
     present  = @{ RAVEN_TEST_C = "gamma"; RAVEN_TEST_SPECIAL = $special }
     absent   = @("RAVEN_TEST_B")

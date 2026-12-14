@@ -32,6 +32,15 @@ describe("keychain blob codec", () => {
 describe("loadKeychain", () => {
   const saved: Record<string, string | undefined> = {};
 
+  it("leaves cleared optional settings unset while preserving explicit empty environment overrides", () => {
+    process.env["RAVEN_TEST_KC_B"] = "";
+    const exec = vi.fn().mockReturnValue(encodeKeychainBlob({ RAVEN_TEST_KC_A: "", RAVEN_TEST_KC_B: "stored" }));
+    loadKeychain(exec);
+    expect(process.env["RAVEN_TEST_KC_A"]).toBeUndefined();
+    expect(process.env["RAVEN_TEST_KC_B"]).toBe("");
+    expect(readKeychainRecord(exec)).toEqual({ RAVEN_TEST_KC_A: "", RAVEN_TEST_KC_B: "stored" });
+  });
+
   beforeEach(() => {
     for (const k of TEST_KEYS) {
       saved[k] = process.env[k];

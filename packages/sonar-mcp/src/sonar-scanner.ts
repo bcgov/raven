@@ -325,7 +325,7 @@ function runCommand(
 }
 
 export async function runScan(opts: RunScanOptions): Promise<RunScanResult> {
-  const bin = opts.scannerBin ?? process.env.SONAR_SCANNER_BIN ?? "sonar-scanner";
+  const bin = opts.scannerBin || process.env.SONAR_SCANNER_BIN || "sonar-scanner";
   const resolvedBin = getScannerPath(bin);
   const isDotNet =
     opts.useMsBuild ??
@@ -475,8 +475,8 @@ export async function runScan(opts: RunScanOptions): Promise<RunScanResult> {
         [
           "test",
           ...(dotNetBuildTarget ? [dotNetBuildTarget] : []),
-          "--results-directory",
-          join(opts.projectDir, "TestResults"),
+          "--results-directory",
+          join(opts.projectDir, "TestResults"),
           "--collect:XPlat Code Coverage",
           "--logger",
           "trx",

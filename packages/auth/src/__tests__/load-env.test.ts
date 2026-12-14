@@ -10,6 +10,7 @@ import {
   loadEnv,
   loadEnvVar,
   readLegacyEnvFile,
+  readDpapiRecord,
 } from "../load-env.js";
 
 const TEST_VARS = ["RAVEN_TEST_VAR", "RAVEN_TEST_OTHER"];
@@ -54,6 +55,16 @@ describe("loadEnvVar", () => {
     process.env["RAVEN_TEST_VAR"] = "";
     expect(loadEnvVar("RAVEN_TEST_VAR")).toBeUndefined();
   });
+});
+
+describe("complete DPAPI reads", () => {
+  it.each(["unexpected-name", " LOWERCASE", "LOWERCASE ", "lowercase"])(
+    "refuses to rewrite a record with an invalid setting name %s", (key) => {
+      const path = join(scratchHome({ ".env.dpapi": "{}" }), ".raven", ".env.dpapi");
+      const exec = vi.fn().mockReturnValue(dpapiLine("RAVEN_TEST_VAR", "kept") + dpapiLine(key, "synthetic"));
+      expect(() => readDpapiRecord(exec, path)).toThrow("DPAPI credential store");
+    },
+  );
 });
 
 describe("loadEnv", () => {
@@ -137,6 +148,14 @@ describe("loadEnv", () => {
 
 describe("loadDpapi", () => {
   const dpapiFile = () => join(scratchHome({ ".env.dpapi": "{}" }), ".raven", ".env.dpapi");
+
+  it("leaves cleared optional settings unset while preserving explicit empty environment overrides", () => {
+    process.env["RAVEN_TEST_OTHER"] = "";
+    const exec = vi.fn().mockReturnValue(dpapiLine("RAVEN_TEST_VAR", "") + dpapiLine("RAVEN_TEST_OTHER", "stored"));
+    loadDpapi({ path: dpapiFile(), exec, warn: vi.fn() });
+    expect(process.env["RAVEN_TEST_VAR"]).toBeUndefined();
+    expect(process.env["RAVEN_TEST_OTHER"]).toBe("");
+  });
 
   it("is silent and runs nothing when the file does not exist", () => {
     const exec = vi.fn();

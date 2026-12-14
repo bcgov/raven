@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { runScan, getScannerPath, isValidSonarScanner, parseSonarConfig, getMergedSonarProps, hasDotNetCode } from "../sonar-scanner.js";
 import spawn from "cross-spawn";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
@@ -29,12 +29,14 @@ class MockChildProcess extends EventEmitter {
 }
 
 describe("runScan process execution", () => {
+  afterEach(() => vi.unstubAllEnvs());
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(existsSync).mockReturnValue(false);
   });
 
-  it("triggers spawn with the correct binary and arguments", async () => {
+  it("uses the default scanner and correct arguments after its optional override is cleared", async () => {
+    vi.stubEnv("SONAR_SCANNER_BIN", "");
     const mockChild = new MockChildProcess();
     vi.mocked(spawn).mockReturnValue(mockChild as any);
 

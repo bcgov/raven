@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, type StdioOptions } from "node:child_process";
 
 /** Writes one diagnostic line; defaults to stderr (stdout is the MCP stdio transport). */
 export type WarnFn = (message: string) => void;
@@ -596,7 +596,8 @@ export function deleteKeychainEntry(
 /**
  * Read the RAVEN credential blob from the macOS login keychain and merge it
  * into process.env. Values are only written when the key is NOT already
- * set, preserving the explicit-env-var-wins contract.
+ * set, preserving the explicit-env-var-wins contract. Stored empty values
+ * remain unset so cleared optional settings use their defaults.
  *
  * A missing item is silent: nothing has been set up yet, and each server
  * reports the settings it needs. An item that exists but cannot be read is
@@ -619,7 +620,7 @@ export function loadKeychain(exec?: KeychainExec, warn: WarnFn = defaultWarn): v
   }
   if (!record) return;
   for (const [key, val] of Object.entries(record)) {
-    if (KEYCHAIN_KEY_PATTERN.test(key) && !(key in process.env)) {
+    if (val !== "" && KEYCHAIN_KEY_PATTERN.test(key) && !(key in process.env)) {
       process.env[key] = val;
     }
   }
@@ -629,33 +630,24 @@ export function loadKeychain(exec?: KeychainExec, warn: WarnFn = defaultWarn): v
 export type DpapiExec = (
   cmd: string,
   args: string[],
-  opts: { encoding: "utf-8"; timeout: number; stdio: unknown },
+  opts: { encoding: "utf-8"; timeout: number; stdio: StdioOptions; input?: string; windowsHide?: boolean },
 ) => string;
 
 /** Marks a value PowerShell could not decrypt; cannot collide with a KEY=value line. */
 const DPAPI_FAILED_PREFIX = "!failed=";
 
-/**
- * Decrypt ~/.raven/.env.dpapi using PowerShell's DPAPI SecureString and
- * merge the resulting key=value pairs into process.env.
- *
- * Silent when the file does not exist (setup-credentials.ps1 has not been
- * run). When the file exists but is empty or not a JSON object, when
- * PowerShell fails, or when individual values cannot be decrypted (the file
- * was created by another user or on another machine), the failure is
- * reported through `warn` — never thrown.
- *
- * Each value is only written into process.env when the key is NOT already
- * set, preserving the explicit-env-var-wins contract.
- */
-export function loadDpapi(
-  options: { path?: string; exec?: DpapiExec; warn?: WarnFn } = {},
-): void {
-  const dpapiPath = options.path ?? join(homedir(), ".raven", ".env.dpapi");
-  const exec = options.exec ?? (execFileSync as unknown as DpapiExec);
-  const warn = options.warn ?? defaultWarn;
-  if (!existsSync(dpapiPath)) return;
+export class DpapiReadError extends Error {
+  constructor(readonly failedKeys: string[] = []) {
+    super("The DPAPI credential store is unreadable, corrupt, or belongs to another Windows account.");
+    this.name = "DpapiReadError";
+  }
+}
 
+/**
+ * The loader can use readable entries while reporting failed keys. Editors
+ * require the complete record before saving, so they cannot discard secrets.
+ */
+function readDpapiValues(dpapiPath: string, exec: DpapiExec): { record: Record<string, string>; failed: string[] } {
   // PowerShell: read JSON, decrypt each SecureString value, emit one
   // KEY=<base64 of the UTF-8 value> line per setting. Windows PowerShell 5.1
   // writes redirected output in the OEM code page, so a non-ASCII value sent
@@ -667,47 +659,128 @@ try { $data = Get-Content $file -Raw -ErrorAction Stop | ConvertFrom-Json -Error
 if ($data -isnot [System.Management.Automation.PSCustomObject]) { exit 1 };
 foreach ($prop in $data.PSObject.Properties) {
   try {
-    $sec  = ConvertTo-SecureString $prop.Value;
+    if ($prop.Value -isnot [string]) { throw 'Invalid encrypted value' };
+    $sec  = ConvertTo-SecureString $prop.Value -ErrorAction Stop;
     $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec);
-    $val  = [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr);
-    [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr);
+    try { $val = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+    finally { [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr); $sec.Dispose() };
     Write-Output "$($prop.Name)=$([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($val)))";
   } catch { Write-Output "${DPAPI_FAILED_PREFIX}$($prop.Name)"; }
 }`.trim();
 
   const encoded = Buffer.from(psScript, "utf16le").toString("base64");
-  const verifyHint =
-    'Check it with "powershell -ExecutionPolicy Bypass -File scripts\\setup-credentials.ps1 -Verify".';
-
-  let output: string;
-  try {
-    output = exec("powershell.exe", ["-NonInteractive", "-NoProfile", "-EncodedCommand", encoded], {
+  const output = exec("powershell.exe", ["-NonInteractive", "-NoProfile", "-EncodedCommand", encoded], {
       encoding: "utf-8",
       timeout: 10_000,
-      // Suppress stderr so any PS warnings don't leak to stdout (MCP stdio transport)
+      windowsHide: true,
       stdio: ["ignore", "pipe", "ignore"],
     });
-  } catch {
+
+  const record: Record<string, string> = {};
+  const failed: string[] = [];
+  for (const line of output.split(/\r?\n/)) {
+    if (!line) continue;
+    if (line.startsWith(DPAPI_FAILED_PREFIX)) {
+      failed.push(line.slice(DPAPI_FAILED_PREFIX.length).trim());
+      continue;
+    }
+    const eq = line.indexOf("=");
+    const key = eq > 0 ? line.slice(0, eq) : "";
+    if (!KEYCHAIN_KEY_PATTERN.test(key)) {
+      failed.push("[invalid setting name]");
+      continue;
+    }
+    const val = Buffer.from(line.slice(eq + 1).trim(), "base64").toString("utf-8");
+    record[key] = val;
+  }
+  return { record, failed };
+}
+
+/** Read a complete DPAPI record without changing process.env; never treat corruption as an empty store. */
+export function readDpapiRecord(
+  exec: DpapiExec = execFileSync,
+  path = join(homedir(), ".raven", ".env.dpapi"),
+): Record<string, string> | null {
+  if (!existsSync(path)) return null;
+  let result: ReturnType<typeof readDpapiValues>;
+  try { result = readDpapiValues(path, exec); }
+  catch { throw new DpapiReadError(); }
+  if (result.failed.length) throw new DpapiReadError(result.failed);
+  return result.record;
+}
+
+/** Encrypt values over stdin and atomically replace the user-only DPAPI file. */
+export function writeDpapiRecord(
+  record: Record<string, string>,
+  exec: DpapiExec = execFileSync,
+  path = join(homedir(), ".raven", ".env.dpapi"),
+): void {
+  const script = String.raw`
+$ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName System.Security
+$path = '${path.replace(/'/g, "''")}'
+$temporary = $null
+try {
+  $record = [Console]::In.ReadToEnd() | ConvertFrom-Json
+  if ($record -isnot [pscustomobject]) { throw 'Invalid credential record.' }
+  $encrypted = @{}
+  foreach ($property in $record.PSObject.Properties) {
+    if ($property.Value -isnot [string]) { throw 'Invalid credential value.' }
+    $bytes = [Text.Encoding]::Unicode.GetBytes($property.Value)
+    try {
+      $protected = [Security.Cryptography.ProtectedData]::Protect(
+        $bytes, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+      $encrypted[$property.Name] = [BitConverter]::ToString($protected).Replace('-', '').ToLowerInvariant()
+    }
+    finally { [Array]::Clear($bytes, 0, $bytes.Length) }
+  }
+  $directory = Split-Path $path
+  New-Item -ItemType Directory -Force -Path $directory | Out-Null
+  $temporary = Join-Path $directory ([guid]::NewGuid().ToString() + '.tmp')
+  $encrypted | ConvertTo-Json | Set-Content -LiteralPath $temporary -Encoding UTF8
+  $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  & icacls.exe $temporary '/inheritance:r' '/grant:r' "*$($sid):(F)" | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'Cannot restrict credential permissions.' }
+  foreach ($rule in (Get-Acl -LiteralPath $temporary).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+    if ($rule.IdentityReference.Value -ne $sid) {
+      & icacls.exe $temporary '/remove' "*$($rule.IdentityReference.Value)" | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw 'Cannot restrict credential permissions.' }
+    }
+  }
+  if (Test-Path -LiteralPath $path) { [IO.File]::Replace($temporary, $path, [NullString]::Value) }
+  else { [IO.File]::Move($temporary, $path) }
+}
+catch { [Console]::Error.WriteLine('Raven DPAPI credential storage failed.'); exit 1 }
+finally {
+  if ($temporary -and (Test-Path -LiteralPath $temporary)) { Remove-Item -LiteralPath $temporary -Force }
+}`;
+  exec("powershell.exe", ["-NonInteractive", "-NoProfile", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
+    encoding: "utf-8", timeout: 30_000, input: JSON.stringify(record), windowsHide: true,
+    stdio: ["pipe", "ignore", "ignore"],
+  });
+}
+
+/** Load readable DPAPI entries, warning about failures without hiding valid settings. */
+export function loadDpapi(
+  options: { path?: string; exec?: DpapiExec; warn?: WarnFn } = {},
+): void {
+  const dpapiPath = options.path ?? join(homedir(), ".raven", ".env.dpapi");
+  const warn = options.warn ?? defaultWarn;
+  if (!existsSync(dpapiPath)) return;
+  const verifyHint = 'Check it with "powershell -ExecutionPolicy Bypass -File scripts\\setup-credentials.ps1 -Verify".';
+  let result: ReturnType<typeof readDpapiValues>;
+  try { result = readDpapiValues(dpapiPath, options.exec ?? execFileSync); }
+  catch {
     warn(
       `[raven] Stored credentials were not loaded: ${dpapiPath} could not be read or decrypted ` +
         `(the file is empty or damaged, or PowerShell failed or is unavailable). ${verifyHint}`,
     );
     return;
   }
-
-  const failed: string[] = [];
-  for (const line of output.split(/\r?\n/)) {
-    if (line.startsWith(DPAPI_FAILED_PREFIX)) {
-      failed.push(line.slice(DPAPI_FAILED_PREFIX.length).trim());
-      continue;
-    }
-    const eq = line.indexOf("=");
-    if (eq < 1) continue;
-    const key = line.slice(0, eq).trim();
-    const val = Buffer.from(line.slice(eq + 1).trim(), "base64").toString("utf-8");
-    if (key && !(key in process.env)) {
-      process.env[key] = val;
-    }
+  const { record, failed } = result;
+  for (const [key, value] of Object.entries(record)) {
+    if (value !== "" && !(key in process.env)) process.env[key] = value;
   }
   if (failed.length > 0) {
     warn(

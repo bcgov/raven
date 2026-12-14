@@ -21,6 +21,18 @@ async function callAdoTool(name: string, args: Record<string, unknown> = {}) {
 }
 
 describe("ADO Cloud and Server configuration", () => {
+  it("uses the default API version after explicitly clearing its optional override", async () => {
+    vi.stubEnv("ADO_BASE_URL", "https://dev.azure.com");
+    vi.stubEnv("ADO_DEFAULT_COLLECTION", "my-org");
+    vi.stubEnv("ADO_PAT", "synthetic");
+    vi.stubEnv("ADO_API_VERSION", "");
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({ value: [] })));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await callAdoTool("list_projects");
+    expect(result.isError).not.toBe(true);
+    expect(new URL(String(fetchMock.mock.calls[0][0])).searchParams.get("api-version")).toBe("7.1");
+  });
+
   it("rejects a PAT without an explicit URL even when a collection is set", async () => {
     vi.stubEnv("ADO_BASE_URL", undefined);
     vi.stubEnv("ADO_DEFAULT_COLLECTION", "my-org");

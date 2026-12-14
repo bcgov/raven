@@ -25,7 +25,7 @@ const WORKAROUND_NOTE = process.env["RAVEN_FLAG_WORKAROUNDS"]
   : "";
 
 function configuredBaseUrl(): string {
-  const baseUrl = process.env["JENKINS_URL"] ?? process.env["JENKINS_BASE_URL"];
+  const baseUrl = process.env["JENKINS_URL"] || process.env["JENKINS_BASE_URL"];
   if (!baseUrl) {
     throw new Error("JENKINS_URL or JENKINS_BASE_URL is not set. " + credentialSetupHint());
   }
@@ -37,8 +37,8 @@ export function configuredBasicAuthCredentials(
 ): { user: string; password: string } | null {
   const jenkinsUser = env["JENKINS_USER"];
   const jenkinsPassword =
-    env["JENKINS_TOKEN"] ??
-    env["JENKINS_API_TOKEN"] ??
+    env["JENKINS_TOKEN"] ||
+    env["JENKINS_API_TOKEN"] ||
     env["JENKINS_PASSWORD"];
   if (jenkinsUser && jenkinsPassword) {
     return { user: jenkinsUser, password: jenkinsPassword };

@@ -104,7 +104,7 @@ export function createAdoServer(): McpServer {
       const pat     = process.env["ADO_PAT"];
       if (!pat)     throw new Error("ADO_PAT is not set. " + credentialSetupHint());
       if (!baseUrl) throw new Error("ADO_BASE_URL is not set. Configure an explicit HTTPS Azure DevOps Cloud or Server URL.");
-      const apiVersion = process.env["ADO_API_VERSION"] ?? "7.1";
+      const apiVersion = process.env["ADO_API_VERSION"] || "7.1";
       client = new AdoClient(baseUrl, pat, apiVersion);
     }
     return client;
