@@ -2,7 +2,7 @@ import { parse } from "dotenv";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
 import { execFileSync, type StdioOptions } from "node:child_process";
 
 /** Writes one diagnostic line; defaults to stderr (stdout is the MCP stdio transport). */
@@ -451,6 +451,37 @@ function deleteGeneration(service: string, generation: string, exec: KeychainExe
   return removedAll;
 }
 
+function withKeychainLock<T>(service: string, update: () => T): T {
+  const directory = join(homedir(), ".raven");
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const path = join(directory, `${service}.keychain.lock`);
+  const deadline = performance.now() + 30_000;
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  let fd: number;
+  for (;;) {
+    try {
+      fd = openSync(path, "wx", 0o600);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (performance.now() >= deadline) {
+        throw Object.assign(new Error(
+          `Another Raven credential update holds ${path}. Retry when it finishes; ` +
+          "if the owner has exited, remove the lock file and retry.",
+        ), { code: "credential-store-busy" });
+      }
+      Atomics.wait(wait, 0, 0, 25);
+    }
+  }
+  try {
+    writeSync(fd, String(process.pid));
+    return update();
+  } finally {
+    try { closeSync(fd); }
+    finally { unlinkSync(path); }
+  }
+}
+
 /**
  * Replace the RAVEN credential record in the login keychain. Throws on failure.
  *
@@ -466,6 +497,34 @@ export function writeKeychainRecord(
   exec: KeychainExec = execFileSync as unknown as KeychainExec,
 ): void {
   const service = keychainService(); // throws before exec on an invalid service name
+  withKeychainLock(service, () => writeKeychainRecordUnlocked(record, service, exec));
+}
+
+function addChunkedKeychainValue(
+  service: string, blob: string, known: Set<string>, exec: KeychainExec,
+): string {
+  // Never reuse a generation whose pieces the subsequent cleanup may remove.
+  let generation: string;
+  do {
+    generation = randomBytes(4).toString("hex");
+  } while (known.has(generation));
+  const overhead = Buffer.byteLength(addPasswordLine(service, chunkAccount(generation, MAX_CHUNKS), ""), "utf-8");
+  const pieceSize = SECURITY_MAX_LINE - overhead;
+  const count = Math.ceil(blob.length / pieceSize);
+  if (pieceSize < 1 || count > MAX_CHUNKS) {
+    throw new Error(
+      `Keychain record too large (${blob.length} bytes encoded; limit about ${MAX_CHUNKS * Math.max(pieceSize, 0)}). Remove unused entries.`,
+    );
+  }
+  writeGenerations(service, [...known, generation], exec);
+  for (let i = 1; i <= count; i++) {
+    addKeychainValue(service, chunkAccount(generation, i), blob.slice((i - 1) * pieceSize, i * pieceSize), exec);
+  }
+  addKeychainValue(service, KEYCHAIN_ACCOUNT, `raven-chunked:1:${generation}:${count}`, exec);
+  return generation;
+}
+
+function writeKeychainRecordUnlocked(record: Record<string, string>, service: string, exec: KeychainExec): void {
   const blob = encodeKeychainBlob(record);
 
   // Generations that may have pieces: the listed ones, plus the one the main
@@ -484,26 +543,7 @@ export function writeKeychainRecord(
   if (singleLine <= SECURITY_MAX_LINE) {
     addKeychainValue(service, KEYCHAIN_ACCOUNT, blob, exec);
   } else {
-    // Never reuse a generation that may still have pieces: the cleanup below
-    // would remove the pieces just written.
-    let generation: string;
-    do {
-      generation = randomBytes(4).toString("hex");
-    } while (known.has(generation));
-    const overhead = Buffer.byteLength(addPasswordLine(service, chunkAccount(generation, MAX_CHUNKS), ""), "utf-8");
-    const pieceSize = SECURITY_MAX_LINE - overhead; // base64 is ASCII: one byte per character
-    const count = Math.ceil(blob.length / pieceSize);
-    if (pieceSize < 1 || count > MAX_CHUNKS) {
-      throw new Error(
-        `Keychain record too large (${blob.length} bytes encoded; limit about ${MAX_CHUNKS * Math.max(pieceSize, 0)}). Remove unused entries.`,
-      );
-    }
-    writeGenerations(service, [...known, generation], exec);
-    for (let i = 1; i <= count; i++) {
-      addKeychainValue(service, chunkAccount(generation, i), blob.slice((i - 1) * pieceSize, i * pieceSize), exec);
-    }
-    addKeychainValue(service, KEYCHAIN_ACCOUNT, `raven-chunked:1:${generation}:${count}`, exec);
-    live = generation;
+    live = addChunkedKeychainValue(service, blob, known, exec);
   }
 
   // The new record is in place. Remove everything else; a generation whose
@@ -528,6 +568,10 @@ export function clearKeychainRecord(
   exec: KeychainExec = execFileSync as unknown as KeychainExec,
 ): boolean {
   const service = keychainService();
+  return withKeychainLock(service, () => clearKeychainRecordUnlocked(service, exec));
+}
+
+function clearKeychainRecordUnlocked(service: string, exec: KeychainExec): boolean {
   const known = new Set(readGenerations(service, exec));
   let hadMain = false;
   try {
@@ -559,8 +603,7 @@ export const KEYCHAIN_KEY_PATTERN = /^[A-Z][A-Z0-9_]*$/;
 /**
  * Set one key in the keychain blob, creating the item if needed. Other keys
  * are preserved. Throws on an invalid key, an empty value, or a write failure.
- * Not safe for concurrent writers (read-modify-write); only the interactive
- * CLI writes, MCP servers never do.
+ * The read-modify-write shares the same lock as whole-record writes and clears.
  */
 export function setKeychainEntry(
   key: string,
@@ -573,9 +616,12 @@ export function setKeychainEntry(
   if (!value) {
     throw new Error(`Refusing to store an empty value for ${key}.`);
   }
-  const record = readKeychainRecord(exec) ?? {};
-  record[key] = value;
-  writeKeychainRecord(record, exec);
+  const service = keychainService();
+  withKeychainLock(service, () => {
+    const record = readKeychainRecord(exec) ?? {};
+    record[key] = value;
+    writeKeychainRecordUnlocked(record, service, exec);
+  });
 }
 
 /**
@@ -586,11 +632,14 @@ export function deleteKeychainEntry(
   key: string,
   exec: KeychainExec = execFileSync as unknown as KeychainExec,
 ): boolean {
-  const record = readKeychainRecord(exec);
-  if (!record || !(key in record)) return false;
-  delete record[key];
-  writeKeychainRecord(record, exec);
-  return true;
+  const service = keychainService();
+  return withKeychainLock(service, () => {
+    const record = readKeychainRecord(exec);
+    if (!record || !(key in record)) return false;
+    delete record[key];
+    writeKeychainRecordUnlocked(record, service, exec);
+    return true;
+  });
 }
 
 /**

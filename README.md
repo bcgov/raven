@@ -186,9 +186,15 @@ The setting names are listed in [`.env.example`](.env.example). An environment v
 For single-setting `--set` / `-Set`, a blank answer fails without saving;
 use `:clear` explicitly to store an empty value.
 
-> **Upgrading from `~/.raven/.env`:** RAVEN no longer reads that file on any platform. Run the setup script once with `--import-env` (macOS) or `-ImportEnv` (Windows), check the result with `--verify` or `-Verify`, then delete the file. Until you do, each server prints a reminder on startup and reports its credentials as missing. If the import says it skipped a value, keep the file until you have stored that value with `--set NAME` or `-Set NAME`. A value that contains a line break is never stored.
+> **Upgrading from `~/.raven/.env`:** RAVEN no longer reads that file on any platform. Run the setup script once with `--import-env` (macOS) or `-ImportEnv` (Windows), check the result with `--verify` or `-Verify`, then delete the file only when the import is complete. Until you do, each server prints a reminder on startup and reports its credentials as missing. If the import reports skipped values or rejected setting names, keep the file until every pending setting is corrected or stored. Stored names must use UPPER_SNAKE_CASE. A value that contains a line break is never stored.
 
 > **macOS, large records:** the keychain holds about 3 KB of settings per item, so a larger record is kept in several items under the same service name. Use `--clear` to remove them all. RAVEN builds older than this change cannot read a record stored in several items.
+
+> **Concurrent macOS setup:** writes and clears share a per-service lock and
+> wait up to 30 seconds before reporting `credential-store-busy`. A crashed
+> writer can leave `~/.raven/<service>.keychain.lock` (the default service is
+> `raven`); its contents identify the owner PID. Remove that lock only after
+> confirming the owner has exited. Never remove a live writer's lock.
 
 > **Unreadable stores:** editing and importing stop without replacing a store
 > that cannot be read in full. Windows DPAPI binds the file to the Windows

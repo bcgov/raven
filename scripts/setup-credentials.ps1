@@ -30,7 +30,7 @@ if ($EnvFile -and -not $ImportEnv) {
 }
 $bundledNode = Join-Path $PSScriptRoot '..\runtime\node.exe'
 if (Test-Path -LiteralPath $bundledNode) { $node = $bundledNode }
-else { $node = (Get-Command node -CommandType Application -ErrorAction Stop).Source }
+else { $node = (Get-Command node -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
 $arguments = @((Join-Path $PSScriptRoot 'credential-flow.mjs'))
 if ($Verify) { $arguments += '--verify' }
 elseif ($ImportEnv) {

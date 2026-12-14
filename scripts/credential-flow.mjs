@@ -93,7 +93,9 @@ export async function credentialStore() {
       this.read();
       const result = mergeEnvFile(original, file.values, file.truncatedKeys);
       if (result.imported.length) this.write(result.record, result.imported);
-      const outcome = importOutcome([...file.truncatedKeys, ...result.multiline], result.alreadyStored);
+      const outcome = importOutcome([...new Set([
+        ...file.truncatedKeys, ...result.multiline, ...result.invalid,
+      ])], result.alreadyStored);
       return { schemaVersion: 1, status: "imported", imported: result.imported,
         invalid: result.invalid, multiline: result.multiline, ...outcome,
         nextSteps: outcome.complete
@@ -360,7 +362,8 @@ export async function runCredentialCli(argv = process.argv.slice(2)) {
     if (result.errors?.length) process.exitCode = 2;
     if (result.exitCode) process.exitCode = result.exitCode;
   } catch (error) {
-    const code = error instanceof CredentialFlowError ? error.code : "credential-store-unreadable";
+    const code = error instanceof CredentialFlowError || error.code === "credential-store-busy"
+      ? error.code : "credential-store-unreadable";
     const failedKeys = Array.isArray(error.failedKeys) ? error.failedKeys.filter((key) => /^[A-Z][A-Z0-9_]*$/.test(key)) : [];
     if (resultPath) atomicWrite(resultPath, JSON.stringify({ schemaVersion: 1, error: code }));
     console.log(JSON.stringify({ schemaVersion: 1, error: code, ...(failedKeys.length ? { failedKeys } : {}) }));

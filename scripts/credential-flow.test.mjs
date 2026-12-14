@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CredentialFlowError, editCredentials, parseOptions, selection, setCredential, validateFields, verifyServers } from "./credential-flow.mjs";
 
@@ -423,6 +423,47 @@ it("keeps legacy offline inspection distinct from network verification and rejec
   expect(JSON.parse(cancelled.stdout).error).toBe(process.platform === "linux"
     ? "credential-store-unsupported" : "interactive-terminal-required");
 });
+
+it.skipIf(process.platform !== "win32")("runs the Windows wrapper when multiple Node installations are on PATH", () => {
+  const directory = mkdtempSync(join(tmpdir(), "raven-node-path-"));
+  try {
+    copyFileSync(process.execPath, join(directory, "node.exe"));
+    const wrapper = fileURLToPath(new URL("./setup-credentials.ps1", import.meta.url));
+    const result = spawnSync("powershell.exe", [
+      "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", wrapper, "-Action", "describe",
+    ], { env: { ...process.env, PATH: `${dirname(process.execPath)};${directory};${process.env.PATH}` },
+      encoding: "utf8", timeout: 30000 });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).schemaVersion).toBe(1);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform !== "win32").each(["https_proxy=synthetic-proxy", "VALID=synthetic\nhttps_proxy=synthetic-proxy"])(
+  "retains a legacy file with rejected setting names: %s", (legacy) => {
+    const directory = mkdtempSync(join(tmpdir(), "raven-invalid-import-"));
+    try {
+      mkdirSync(join(directory, ".raven"));
+      const path = join(directory, ".raven", ".env");
+      writeFileSync(path, legacy);
+      const helper = fileURLToPath(new URL("./credential-flow.mjs", import.meta.url));
+      const result = spawnSync(process.execPath, [helper, "--import-env"], {
+        env: { ...process.env, USERPROFILE: directory }, encoding: "utf8", timeout: 30000,
+      });
+      expect(result.status, result.stderr).toBe(1);
+      const outcome = JSON.parse(result.stdout);
+      expect(outcome.complete).toBe(false);
+      expect(outcome.pending).toContain("https_proxy");
+      expect(outcome.invalid).toEqual(["https_proxy"]);
+      expect(outcome.nextSteps.join(" ")).not.toContain("then delete");
+      expect(result.stdout).not.toContain("synthetic");
+      expect(readFileSync(path, "utf8")).toBe(legacy);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+);
 
 it.skipIf(!["win32", "linux"].includes(process.platform))("never consumes a leftover plaintext file during check", () => {
   const directory = mkdtempSync(join(tmpdir(), "raven-legacy-check-"));

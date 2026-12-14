@@ -1,4 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   encodeKeychainBlob,
   decodeKeychainBlob,
@@ -12,6 +16,20 @@ import {
 } from "../load-env.js";
 
 const TEST_KEYS = ["RAVEN_TEST_KC_A", "RAVEN_TEST_KC_B", "RAVEN_KEYCHAIN_SERVICE"];
+const testHome = vi.hoisted(() => ({ path: "" }));
+
+vi.mock("node:os", async (importOriginal) => ({
+  ...await importOriginal<typeof import("node:os")>(),
+  homedir: () => testHome.path,
+}));
+
+beforeEach(() => {
+  testHome.path = mkdtempSync(join(tmpdir(), "raven-keychain-lock-"));
+});
+
+afterEach(() => {
+  rmSync(testHome.path, { recursive: true, force: true });
+});
 
 describe("keychain blob codec", () => {
   it("round-trips a record through base64 JSON", () => {
@@ -382,6 +400,51 @@ describe("records larger than one keychain item", () => {
     ATLASSIAN_PASSWORD: "p".repeat(40),
     JARVIS_TOKEN: "j".repeat(3000),
     SPO_FEDAUTH: "f".repeat(4000),
+  });
+
+  it.each(["write", "clear"])("waits for another process before a chunked %s", async (operation) => {
+    const { exec } = fakeKeychain();
+    writeKeychainRecord(big(), exec);
+    const lock = join(testHome.path, ".raven", "raven.keychain.lock");
+    const released = join(testHome.path, "released");
+    mkdirSync(join(testHome.path, ".raven"), { recursive: true });
+    const child = spawn(process.execPath, ["-e", `
+      const fs = require("node:fs");
+      const [lock, released] = process.argv.slice(1);
+      const fd = fs.openSync(lock, "wx", 0o600);
+      fs.writeSync(fd, String(process.pid));
+      fs.closeSync(fd);
+      process.stdout.write("held\\n");
+      setTimeout(() => {
+        fs.writeFileSync(released, "");
+        fs.unlinkSync(lock);
+      }, 250);
+    `, lock, released], { stdio: ["ignore", "pipe", "pipe"], timeout: 5000 });
+    const exited = new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", (code) => code === 0 ? resolve() : reject(new Error("Lock holder failed.")));
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        child.stdout!.once("data", () => resolve());
+        child.once("error", reject);
+        child.once("exit", () => reject(new Error("Lock holder exited before signaling.")));
+      });
+      const guarded = vi.fn((cmd: string, args: string[], opts: { input?: string }) => {
+        expect(existsSync(released)).toBe(true);
+        return exec(cmd, args, opts);
+      });
+      if (operation === "write") {
+        writeKeychainRecord({ ...big(), EXTRA: "new" }, guarded);
+        expect(readKeychainRecord(exec)).toEqual({ ...big(), EXTRA: "new" });
+      } else {
+        expect(clearKeychainRecord(guarded)).toBe(true);
+        expect(readKeychainRecord(exec)).toBeNull();
+      }
+    } finally {
+      await exited;
+    }
+    expect(existsSync(lock)).toBe(false);
   });
 
   it("round-trips a record that does not fit in one `security -i` command", () => {
