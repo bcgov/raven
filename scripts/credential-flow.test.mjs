@@ -7,6 +7,59 @@ import { fileURLToPath } from "node:url";
 import { CredentialFlowError, editCredentials, parseOptions, selection, setCredential, validateFields, verifyServers } from "./credential-flow.mjs";
 
 describe("scoped credential entry", () => {
+  it.each([
+    ["ado", "ADO_PAT", { ADO_BASE_URL: "https://example.test/tfs" }],
+    ["github", "GITHUB_TOKEN", { GITHUB_REPOSITORY_ALLOWLIST: "example/*" }],
+  ])("uses environment prerequisites during a scoped %s repair without storing them", async (server, field, environment) => {
+    const prompts = [];
+    let saved;
+    let keys;
+    await editCredentials({
+      servers: [server], fields: [field], environment,
+      store: {
+        read: () => ({ stored: { [field]: "old" }, defaults: {} }),
+        write: (record, changed) => { saved = record; keys = changed; },
+      },
+      ask: async ({ key }) => {
+        prompts.push(key);
+        if (key !== field) throw new Error("must not prompt an environment-provided prerequisite");
+        return "corrected";
+      },
+    });
+    expect(prompts).toEqual([field]);
+    expect(saved).toEqual({ [field]: "corrected" });
+    expect(keys).toEqual([field]);
+  });
+
+  it("stops on an invalid environment override instead of repeatedly prompting an unfixable stored value", async () => {
+    const notices = [];
+    await expect(editCredentials({
+      servers: ["github"], fields: ["GITHUB_TOKEN"],
+      environment: { GITHUB_REPOSITORY_ALLOWLIST: "" },
+      store: {
+        read: () => ({ stored: { GITHUB_REPOSITORY_ALLOWLIST: "example/*" }, defaults: {} }),
+        write() { throw new Error("must not write"); },
+        notify: (errors) => { notices.push(...errors); },
+      },
+      ask() { throw new Error("must not prompt"); },
+    })).rejects.toThrow("invalid-environment");
+    expect(notices).toEqual([{ key: "GITHUB_REPOSITORY_ALLOWLIST", code: "needs-credentials" }]);
+  });
+
+  it.each([undefined, ["JARVIS_TOKEN"]])("does not write unchanged selected settings with fields %j", async (fields) => {
+    const stored = { JARVIS_BASE_URL: "https://example.test", JARVIS_TOKEN: "kept" };
+    const result = await editCredentials({
+      servers: ["jarvis"], fields,
+      store: {
+        read: () => ({ stored, defaults: {} }),
+        write() { throw new Error("must not rewrite an unchanged store"); },
+      },
+      ask: async () => "",
+    });
+    expect(result.groups).toEqual([]);
+    expect(stored.JARVIS_TOKEN).toBe("kept");
+  });
+
   it("requires a Cloud organization without requiring a Server collection", () => {
     const credentials = { ADO_BASE_URL: "https://dev.azure.com", ADO_PAT: "synthetic" };
     expect(validateFields(credentials, ["ado"])).toEqual([
@@ -129,14 +182,14 @@ describe("scoped credential entry", () => {
 
     it("allows unscoped integrations to be skipped and accepts browser or SSH-key authentication", async () => {
       const prompts = [];
-      let saved;
+      let writes = 0;
       await editCredentials({
-        store: { read: () => ({ stored: {}, defaults: {} }), write: (record) => { saved = record; } },
+        store: { read: () => ({ stored: {}, defaults: {} }), write() { writes++; } },
         ask: async ({ key }) => { prompts.push(key); return ""; },
       });
       expect(prompts).toContain("GITHUB_ENABLE_MERGE");
       expect(prompts).not.toContain("JENKINS_API_TOKEN");
-      expect(saved).toEqual({});
+      expect(writes).toBe(0);
       expect(validateFields({ ATLASSIAN_BASE_URL: "https://example.test" }, ["atlassian"])).toEqual([]);
       expect(validateFields({}, ["ssh"])).toEqual([]);
       expect(validateFields({ ATLASSIAN_BASE_URL: "https://example.test", ATLASSIAN_EMAIL: "synthetic" },
@@ -172,14 +225,14 @@ describe("scoped credential entry", () => {
 
   it.each(["JARVIS_BASE_URL", "JARVIS_TOKEN"])("keeps a previously cleared token during %s repair", async (field) => {
     const prompts = [];
-    let saved;
-    let writtenKeys;
+    const stored = { JARVIS_BASE_URL: "https://example.test", JARVIS_TOKEN: "" };
+    let writes = 0;
     await editCredentials({
       servers: ["jarvis"], fields: [field],
       store: {
-        read: () => ({ stored: { JARVIS_BASE_URL: "https://example.test", JARVIS_TOKEN: "" },
+        read: () => ({ stored,
           defaults: { JARVIS_TOKEN: "stale-fallback" } }),
-        write: (record, keys) => { saved = record; writtenKeys = keys; },
+        write() { writes++; },
       },
       ask: async ({ key }) => {
         prompts.push(key);
@@ -188,9 +241,9 @@ describe("scoped credential entry", () => {
       },
     });
     expect(prompts).toEqual([field]);
-    expect(writtenKeys).toEqual([field]);
-    expect(saved.JARVIS_TOKEN).toBe("");
-    expect(validateFields(saved, ["jarvis"])).toContainEqual({ key: "JARVIS_TOKEN", code: "needs-credentials" });
+    expect(writes).toBe(0);
+    expect(stored.JARVIS_TOKEN).toBe("");
+    expect(validateFields(stored, ["jarvis"])).toContainEqual({ key: "JARVIS_TOKEN", code: "needs-credentials" });
   });
 
   it("uses unprompted plaintext fallbacks for validation without importing or rewriting them", async () => {
@@ -422,6 +475,97 @@ it("keeps legacy offline inspection distinct from network verification and rejec
   expect(cancelled.status).toBe(1);
   expect(JSON.parse(cancelled.stdout).error).toBe(process.platform === "linux"
     ? "credential-store-unsupported" : "interactive-terminal-required");
+});
+
+it("rejects ignored describe arguments in both the parser and executable", () => {
+  expect(() => parseOptions(["describe", "--servers", "jarvis"])).toThrow("invalid-arguments");
+  const helper = fileURLToPath(new URL("./credential-flow.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [helper, "describe", "--servers", "jarvis"],
+    { encoding: "utf8", timeout: 10000 });
+  expect(result.status).toBe(2);
+  expect(JSON.parse(result.stdout).error).toBe("invalid-arguments");
+});
+
+it.each([
+  ["ado", "ADO_PAT", { ADO_BASE_URL: "https://example.test/tfs" }],
+  ["github", "GITHUB_TOKEN", { GITHUB_REPOSITORY_ALLOWLIST: "example/*" }],
+])("forwards launch environment prerequisites through an executable scoped %s edit", (server, field, environment) => {
+  const directory = mkdtempSync(join(tmpdir(), "raven-edit-environment-"));
+  const scripts = join(directory, "scripts");
+  try {
+    mkdirSync(scripts);
+    mkdirSync(join(directory, "packages", "auth", "dist"), { recursive: true });
+    for (const name of ["credential-flow.mjs", "setup-credentials.lib.mjs", "setup-credentials-mac.lib.mjs"]) {
+      copyFileSync(fileURLToPath(new URL(name, import.meta.url)), join(scripts, name));
+    }
+    writeFileSync(join(directory, "packages", "auth", "dist", "load-env.js"), `
+      export function readDpapiRecord() { return { ${field}: "old" }; }
+      export function updateDpapiRecord(update) {
+        const record = update(readDpapiRecord());
+        console.log("fixture-keys:" + Object.keys(record).sort().join(","));
+      }
+    `);
+    const helper = join(scripts, "credential-flow.mjs");
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      import { pathToFileURL } from "node:url";
+      Object.defineProperty(process, "platform", { value: "win32" });
+      Object.defineProperty(process.stdin, "isTTY", { value: true });
+      Object.defineProperty(process.stdout, "isTTY", { value: true });
+      const helper = process.argv[1];
+      process.argv[1] = "fixture-runner.mjs";
+      const { runCredentialCli } = await import(pathToFileURL(helper));
+      await runCredentialCli(["edit", "--servers", "${server}", "--fields", "${field}"]);
+    `, helper], { input: "corrected\n", env: { ...process.env, ...environment }, encoding: "utf8", timeout: 10000 });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain('"status":"saved"');
+    expect(result.stdout).toContain(`fixture-keys:${field}\n`);
+    for (const key of Object.keys(environment)) expect(result.stdout).not.toContain(`${key} (`);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it.each(["YES", " yes ", "no"])("normalizes the clear confirmation %j without an optional field label", (answer) => {
+  const directory = mkdtempSync(join(tmpdir(), "raven-clear-prompt-"));
+  const scripts = join(directory, "scripts");
+  try {
+    mkdirSync(scripts);
+    mkdirSync(join(directory, "packages", "auth", "dist"), { recursive: true });
+    for (const name of ["credential-flow.mjs", "setup-credentials.lib.mjs", "setup-credentials-mac.lib.mjs"]) {
+      copyFileSync(fileURLToPath(new URL(name, import.meta.url)), join(scripts, name));
+    }
+    writeFileSync(join(directory, "packages", "auth", "dist", "load-env.js"),
+      'export function clearDpapiRecord() { console.log("fixture-cleared"); return true; }');
+    const helper = join(scripts, "credential-flow.mjs");
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      import { pathToFileURL } from "node:url";
+      Object.defineProperty(process, "platform", { value: "win32" });
+      Object.defineProperty(process.stdin, "isTTY", { value: true });
+      Object.defineProperty(process.stdout, "isTTY", { value: true });
+      const helper = process.argv[1];
+      process.argv[1] = "fixture-runner.mjs";
+      const { runCredentialCli } = await import(pathToFileURL(helper));
+      await runCredentialCli(["--clear"]);
+    `, helper], { input: answer + "\n", encoding: "utf8", timeout: 10000 });
+    expect(result.stdout).toContain("Type yes to remove ALL stored Raven settings: ");
+    expect(result.stdout).not.toContain("(optional)");
+    expect(result.status, result.stderr).toBe(answer === "no" ? 1 : 0);
+    if (answer === "no") expect(result.stdout).not.toContain("fixture-cleared");
+    else expect(result.stdout).toContain('"status":"cleared"');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform !== "win32").each(["Set", "Unset"])("rejects an explicitly empty Windows -%s", (mode) => {
+  const wrapper = fileURLToPath(new URL("./setup-credentials.ps1", import.meta.url));
+  const result = spawnSync("powershell.exe", [
+    "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+    `& '${wrapper.replaceAll("'", "''")}' -${mode} ''; exit $LASTEXITCODE`,
+  ], { encoding: "utf8", timeout: 10000 });
+  expect(result.status, result.stderr).toBe(2);
+  expect(result.stderr).toMatch(/non-empty\s+setting name/);
+  expect(result.stdout).not.toContain("Raven credential setup");
 });
 
 it.each([

@@ -137,7 +137,33 @@ export function validateFields(record, selectedGroups, { optionalGroups = false 
   }));
 }
 
-export async function editCredentials({ servers, fields = [], store, ask }) {
+function initialPromptKeys({ fields, initialErrors, cleared, activeGroups, allowed, optionalGroups, values }) {
+  if (fields.length) return [...fields];
+  const pending = initialErrors.filter((error) => !cleared.has(error.key)).map((error) => error.key);
+  for (const id of activeGroups) {
+    const fresh = !groups[id].some((item) => effectiveValue(values, item));
+    const incomplete = initialErrors.some((error) => error.code === "needs-credentials" &&
+      groups[id].some((item) => item.key === error.key));
+    if (optionalGroups || fresh || incomplete) {
+      pending.push(...groups[id].filter((item) => !item.aliasFor &&
+        (optionalGroups || !effectiveValue(values, item))).map((item) => item.key));
+    }
+  }
+  return pending.length ? pending : allowed.filter((item) => !item.aliasFor).map((item) => item.key);
+}
+
+function acknowledgeCredentialAnswer(key, answer, allowed, cleared, values) {
+  if (answer === ":clear") cleared.add(key);
+  else if (answer) {
+    cleared.delete(key);
+    for (const dependent of allowed.filter((candidate) => candidate.requiredWith?.includes(key) ||
+      key === "ADO_BASE_URL" && requiresCloudOrganization(values, candidate))) {
+      cleared.delete(dependent.key);
+    }
+  }
+}
+
+export async function editCredentials({ servers, fields = [], environment = {}, store, ask }) {
   const optionalGroups = !servers;
   const selected = servers ? selection(servers)
     : { servers: Object.keys(serverGroups), groups: Object.keys(groups) };
@@ -150,28 +176,26 @@ export async function editCredentials({ servers, fields = [], store, ask }) {
   const allowed = activeGroups.flatMap((id) => groups[id]);
   const { stored, defaults } = store.read();
   const record = { ...stored };
-  const effective = () => seedDefaults(allowed.map((item) => item.key), defaults, record);
-  const errors = () => validateFields(effective(), activeGroups, { optionalGroups });
+  const effective = () => ({
+    ...seedDefaults(allowed.map((item) => item.key), defaults, record), ...environment,
+  });
+  const errors = () => {
+    const invalid = validateFields(effective(), activeGroups, { optionalGroups });
+    const overridden = invalid.filter((error) => Object.hasOwn(environment, error.key));
+    if (overridden.length) {
+      store.notify?.(overridden);
+      throw new CredentialFlowError("invalid-environment");
+    }
+    return invalid;
+  };
   const cleared = new Set(allowed.filter((item) => stored[item.key] === "").map((item) => item.key));
   const initialErrors = errors();
-  let pending = fields.length ? [...fields] : initialErrors.filter((error) =>
-    !cleared.has(error.key)).map((error) => error.key);
-  if (!fields.length) {
-    const values = effective();
-    for (const id of activeGroups) {
-      const fresh = !groups[id].some((item) => effectiveValue(values, item));
-      const incomplete = initialErrors.some((error) => error.code === "needs-credentials" &&
-        groups[id].some((item) => item.key === error.key));
-      if (optionalGroups || fresh || incomplete) {
-        pending.push(...groups[id].filter((item) => !item.aliasFor &&
-          (optionalGroups || !effectiveValue(values, item))).map((item) => item.key));
-      }
-    }
-    if (!pending.length) pending = allowed.filter((item) => !item.aliasFor).map((item) => item.key);
-  }
+  let pending = initialPromptKeys({
+    fields, initialErrors, cleared, activeGroups, allowed, optionalGroups, values: effective(),
+  });
   const prompted = new Set();
   do {
-    for (const key of [...new Set(pending)]) {
+    for (const key of new Set(pending)) {
       const item = allowed.find((candidate) => candidate.key === key);
       if (!Object.hasOwn(record, key) && defaults[key]) record[key] = defaults[key];
       let answer;
@@ -183,24 +207,18 @@ export async function editCredentials({ servers, fields = [], store, ask }) {
         store.notify?.([{ key, code: "invalid-value" }]);
       }
       prompted.add(key);
-      if (answer === ":clear") cleared.add(key);
-      else if (answer) {
-        cleared.delete(key);
-        for (const dependent of allowed.filter((candidate) => candidate.requiredWith?.includes(key) ||
-          key === "ADO_BASE_URL" && requiresCloudOrganization(record, candidate))) {
-          cleared.delete(dependent.key);
-        }
-      }
+      acknowledgeCredentialAnswer(key, answer, allowed, cleared, effective());
     }
     const invalid = errors().filter((error) =>
       !(error.code === "needs-credentials" && cleared.has(error.key)));
     pending = invalid.map((error) => error.key);
     if (pending.length) store.notify?.(invalid);
   } while (pending.length);
-  store.write(record, [...prompted]);
+  const changed = [...prompted].filter((key) => record[key] !== stored[key]);
+  if (changed.length) store.write(record, changed);
   return {
     schemaVersion: 1, status: "saved",
     groups: activeGroups.filter((id) => groups[id].some((item) =>
-      prompted.has(item.key) && record[item.key] !== stored[item.key])),
+      changed.includes(item.key))),
   };
 }

@@ -213,7 +213,7 @@ export function parseOptions(argv) {
   }
   if ((action !== "edit" && (options.fields || options["result-file"])) ||
       (["check", "verify"].includes(action) && !options.servers) ||
-      (["inspect", "help"].includes(action) && args.length)) {
+      (["inspect", "help", "describe"].includes(action) && args.length)) {
     throw new CredentialFlowError("invalid-arguments");
   }
   return options;
@@ -311,7 +311,10 @@ async function main(options) {
       const requirement = item.required ? "required for selected setup" : "optional";
       const conditions = item.requiredWith?.length ? "; required with " + item.requiredWith.join("/") : "";
       const hint = item.hint ? "; " + item.hint : "";
-      rl.question(`${item.key} (${requirement}${conditions}${hint}${item.secret ? "; hidden" : ""}): `, (answer) => {
+      const secretHint = item.secret ? "; hidden" : "";
+      const prompt = item.confirmation ? `${item.key}: `
+        : `${item.key} (${requirement}${conditions}${hint}${secretHint}): `;
+      rl.question(prompt, (answer) => {
         muted = false;
         cancel = undefined;
         if (item.secret) process.stdout.write("\n");
@@ -320,7 +323,8 @@ async function main(options) {
       muted = item.secret;
     });
     if (options.action === "clear") {
-      if (await ask({ key: "Type yes to remove ALL stored Raven settings" }) !== "yes") throw new CredentialFlowError("cancelled");
+      const answer = await ask({ key: "Type yes to remove ALL stored Raven settings", confirmation: true });
+      if (answer.trim().toLowerCase() !== "yes") throw new CredentialFlowError("cancelled");
       return { schemaVersion: 1, status: "cleared", removed: store.clear() };
     }
     if (options.action === "set") {
@@ -330,7 +334,7 @@ async function main(options) {
       }, ask });
     }
     return await editCredentials({
-      servers: options.servers, fields: options.fields, store: {
+      servers: options.servers, fields: options.fields, environment: process.env, store: {
         ...store,
         notify(errors) { for (const error of errors) console.log(`${error.key}: ${error.code}; please correct this field.`); },
       },

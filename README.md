@@ -146,6 +146,10 @@ Other aliases and explicit shell/client environment overrides remain active.
 Supplying a dependent credential reopens its cleared prerequisite; enter
 `:clear` again to acknowledge leaving it unready.
 Ctrl+C, EOF, or closing the terminal cancels without saving.
+Leaving every value unchanged does not rewrite the store.
+Scoped repairs validate explicit shell/client environment overrides without
+copying them into storage. An invalid override reports `invalid-environment`;
+correct the launch environment rather than repeatedly editing the stored value.
 
 Repair a selected field without re-entering unrelated credentials:
 
@@ -166,6 +170,8 @@ node scripts/credential-flow.mjs verify --servers jarvis
 Windows accepts `-Action`, `-Servers`, and `-Fields`; `-Verify` remains offline
 inspection, while `-Action verify` performs network checks. The Node scripts
 use action-first `verify` for network checks and `--verify` for offline inspection.
+`describe` accepts no additional options. Windows `-Set` and `-Unset` require a
+non-empty setting name; an empty name fails rather than opening setup.
 Values never belong in command arguments.
 
 Verification returns per-server status, not provider data. Servers without a
@@ -185,6 +191,7 @@ authentication: repairing a token or URL must not reinstall or delete the runtim
 The setting names are listed in [`.env.example`](.env.example). An environment variable of the same name always wins over the stored value. Values are prompted, never passed on the command line.
 For single-setting `--set` / `-Set`, a blank answer fails without saving;
 use `:clear` explicitly to store an empty value.
+`--clear` / `-Clear` requires `yes`; case and surrounding whitespace are ignored.
 
 > **Upgrading from `~/.raven/.env`:** RAVEN no longer reads that file on any platform. Run the setup script once with `--import-env` (macOS) or `-ImportEnv` (Windows), check the result with `--verify` or `-Verify`, then delete the file only when the import is complete. Until you do, each server prints a reminder on startup and reports its credentials as missing. If the import reports skipped values or rejected setting names, keep the file until every pending setting is corrected or stored. Stored names must use UPPER_SNAKE_CASE. A value that contains a line break is never stored.
 

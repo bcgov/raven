@@ -18,7 +18,13 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$legacyModes = @($Verify.IsPresent, $ImportEnv.IsPresent, [bool]$Set, [bool]$Unset, $Clear.IsPresent) | Where-Object { $_ }
+$hasSet = $PSBoundParameters.ContainsKey('Set')
+$hasUnset = $PSBoundParameters.ContainsKey('Unset')
+if (($hasSet -and [string]::IsNullOrWhiteSpace($Set)) -or ($hasUnset -and [string]::IsNullOrWhiteSpace($Unset))) {
+    Write-Error '-Set and -Unset require a non-empty setting name.' -ErrorAction Continue
+    exit 2
+}
+$legacyModes = @($Verify.IsPresent, $ImportEnv.IsPresent, $hasSet, $hasUnset, $Clear.IsPresent) | Where-Object { $_ }
 if (@($legacyModes).Count -gt 1 -or (@($legacyModes).Count -and
     ($PSBoundParameters.ContainsKey('Action') -or $Servers -or $Fields -or $ResultFile))) {
     Write-Error 'Choose one legacy mode, or -Action with scoped options, not both.' -ErrorAction Continue
@@ -37,8 +43,8 @@ elseif ($ImportEnv) {
     $arguments += '--import-env'
     if ($EnvFile) { $arguments += $EnvFile }
 }
-elseif ($Set) { $arguments += @('--set', $Set) }
-elseif ($Unset) { $arguments += @('--unset', $Unset) }
+elseif ($hasSet) { $arguments += @('--set', $Set) }
+elseif ($hasUnset) { $arguments += @('--unset', $Unset) }
 elseif ($Clear) { $arguments += '--clear' }
 else { $arguments += $Action }
 if ($Servers) { $arguments += @('--servers', ($Servers -join ',')) }
