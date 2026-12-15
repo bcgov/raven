@@ -136,6 +136,8 @@ Initial setup offers required and clearly labelled optional fields.
 Leave an unconfigured integration blank to skip it during unscoped setup.
 Atlassian email/password are optional for browser authentication; supply both
 for dedicated authentication.
+Artifactory requires its URL, email, and password together; leave all three
+blank to skip it.
 
 Enter keeps a stored value or skips an unset optional field. `:clear` stores
 an empty value for that key. Clearing an optional override restores its default
@@ -150,6 +152,7 @@ Leaving every value unchanged does not rewrite the store.
 Scoped repairs validate explicit shell/client environment overrides without
 copying them into storage. An invalid override reports `invalid-environment`;
 correct the launch environment rather than repeatedly editing the stored value.
+An empty primary override does not prevent repairing a stored fallback alias.
 
 Repair a selected field without re-entering unrelated credentials:
 
@@ -176,7 +179,8 @@ Values never belong in command arguments.
 
 Verification returns per-server status, not provider data. Servers without a
 safe automatic probe report `auth-pending-client`; complete an approved
-read-only operation in the actual client. RFC Buddy search is never a setup
+read-only operation in the actual client. Missing local settings report
+`needs-credentials`, distinct from provider failures. RFC Buddy search is never a setup
 probe because it changes a baseline. Installation is independent of
 authentication: repairing a token or URL must not reinstall or delete the runtime.
 

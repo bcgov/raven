@@ -46,6 +46,70 @@ describe("scoped credential entry", () => {
     expect(notices).toEqual([{ key: "GITHUB_REPOSITORY_ALLOWLIST", code: "needs-credentials" }]);
   });
 
+  it("repairs a stored Jenkins URL alias when the primary environment setting is empty", async () => {
+    const prompts = [];
+    let saved;
+    await editCredentials({
+      servers: ["jenkins"], fields: ["JENKINS_BASE_URL"],
+      environment: { JENKINS_URL: "" },
+      store: {
+        read: () => ({ stored: { JENKINS_BASE_URL: "invalid" }, defaults: {} }),
+        write: (record) => { saved = record; },
+      },
+      ask: async ({ key }) => { prompts.push(key); return "https://example.test"; },
+    });
+    expect(prompts).toEqual(["JENKINS_BASE_URL"]);
+    expect(saved).toEqual({ JENKINS_BASE_URL: "https://example.test" });
+  });
+
+  it("rejects an invalid Jenkins alias supplied by the environment before prompting", async () => {
+    await expect(editCredentials({
+      servers: ["jenkins"], fields: ["JENKINS_BASE_URL"],
+      environment: { JENKINS_URL: "", JENKINS_BASE_URL: "invalid" },
+      store: {
+        read: () => ({ stored: {}, defaults: {} }),
+        write() { throw new Error("must not write"); },
+      },
+      ask() { throw new Error("must not prompt an environment-supplied invalid alias"); },
+    })).rejects.toThrow("invalid-environment");
+  });
+
+  it.each(["ARTIFACTORY_URL", "ARTIFACTORY_EMAIL", "ARTIFACTORY_PASSWORD"])(
+    "requires the other Artifactory settings when unscoped setup supplies only %s", (key) => {
+      const values = {
+        ARTIFACTORY_URL: "https://example.test", ARTIFACTORY_EMAIL: "synthetic",
+        ARTIFACTORY_PASSWORD: "synthetic",
+      };
+      expect(validateFields({ [key]: values[key] }, ["artifactory"], { optionalGroups: true }))
+        .toEqual(Object.keys(values).filter((other) => other !== key)
+          .map((missing) => ({ key: missing, code: "needs-credentials" })));
+      expect(validateFields({}, ["artifactory"], { optionalGroups: true })).toEqual([]);
+    });
+
+  it("re-prompts skipped Artifactory prerequisites after an unscoped password entry", async () => {
+    const prompts = [];
+    let saved;
+    await editCredentials({
+      store: {
+        read: () => ({ stored: {}, defaults: {} }),
+        write: (record) => { saved = record; },
+      },
+      ask: async ({ key }) => {
+        prompts.push(key);
+        const repeated = prompts.filter((prompt) => prompt === key).length > 1;
+        if (key === "ARTIFACTORY_PASSWORD") return "synthetic";
+        if (repeated && key === "ARTIFACTORY_URL") return "https://example.test";
+        if (repeated && key === "ARTIFACTORY_EMAIL") return "synthetic";
+        if (prompts.length > 100) throw new Error("unexpected repeated prompts");
+        return "";
+      },
+    });
+    expect(prompts.slice(-2)).toEqual(["ARTIFACTORY_URL", "ARTIFACTORY_EMAIL"]);
+    expect(saved).toEqual({
+      ARTIFACTORY_URL: "https://example.test", ARTIFACTORY_EMAIL: "synthetic", ARTIFACTORY_PASSWORD: "synthetic",
+    });
+  });
+
   it.each([undefined, ["JARVIS_TOKEN"]])("does not write unchanged selected settings with fields %j", async (fields) => {
     const stored = { JARVIS_BASE_URL: "https://example.test", JARVIS_TOKEN: "kept" };
     const result = await editCredentials({
@@ -447,8 +511,18 @@ it.each([
   ["github", "fetch failed: TimeoutError", "timeout"],
   ["artifactory", "AbortError: The operation was aborted.", "timeout"],
   ["ado", "Set ADO_DEFAULT_COLLECTION to the Cloud organization name for list_projects.", "needs-credentials"],
+  ["github", "GITHUB_TOKEN is not set. Run credential setup.", "needs-credentials"],
+  ["github", "GITHUB_REPOSITORY_ALLOWLIST is required. Configure exact owner/repo entries or owner/* wildcards.", "needs-credentials"],
+  ["ado", "ADO_PAT is not set. Run credential setup.", "needs-credentials"],
+  ["ado", "ADO_BASE_URL is not set. Configure an explicit HTTPS Azure DevOps Cloud or Server URL.", "needs-credentials"],
+  ["sonar", "SONARQUBE_URL is not set. Configure an explicit HTTPS SonarQube Cloud or Server URL.", "needs-credentials"],
+  ["sonar", "SONARQUBE_TOKEN is not set", "needs-credentials"],
+  ["artifactory", "ARTIFACTORY_URL is not set. Run credential setup.", "needs-credentials"],
+  ["artifactory", "ARTIFACTORY_EMAIL and ARTIFACTORY_PASSWORD are required in the RAVEN credential store; Atlassian credentials are not reused implicitly.", "needs-credentials"],
   ["github", "HTTP 403 fetch failed", "forbidden"],
   ["sonar", "Unexpected provider response", "provider-error"],
+  ["github", "GITHUB_API_URL must use HTTPS.", "provider-error"],
+  ["artifactory", "Build name and number are required.", "provider-error"],
 ])("classifies %s provider probe errors (%s) as %s without exposing details", async (server, message, status) => {
   const tools = ["list_projects", "sonar_list_projects", "github_health", "artifactory_ping"]
     .map((name) => ({ name, annotations: { readOnlyHint: true } }));
@@ -458,6 +532,13 @@ it.each([
     close: async () => {},
   }));
   expect(result).toEqual({ [server]: { status, protocol: true } });
+});
+
+it("classifies a missing setting during connection without exposing the diagnostic", async () => {
+  const result = await verifyServers(["github"], async () => {
+    throw new Error("GITHUB_TOKEN is not set. Run credential setup.");
+  });
+  expect(result).toEqual({ github: { status: "needs-credentials", protocol: false } });
 });
 
 it("keeps legacy offline inspection distinct from network verification and rejects non-terminal setup", () => {

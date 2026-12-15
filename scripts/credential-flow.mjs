@@ -116,7 +116,10 @@ export function classifyFailure(error) {
   const text = error instanceof Error ? error.message : String(error);
   if (/\b401\b/.test(text)) return "unauthorized";
   if (/\b403\b/.test(text)) return "forbidden";
-  if (/\bSet ADO_DEFAULT_COLLECTION\b/.test(text)) return "needs-credentials";
+  if (/\bSet ADO_DEFAULT_COLLECTION\b/.test(text) ||
+      /\b(?:ADO|SONARQUBE|GITHUB|ARTIFACTORY)_[A-Z_]+ (?:is (?:not set|required)|are required)\b/.test(text)) {
+    return "needs-credentials";
+  }
   if (/timeout|timed out|ETIMEDOUT|\b(?:AbortError|aborted)\b/i.test(text)) return "timeout";
   if (/\b(?:ENOTFOUND|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|fetch failed)\b/i.test(text)) return "unreachable";
   return "provider-error";

@@ -40,8 +40,12 @@ export const groups = {
     field("RFCBUDDY_PAT", true),
   ],
   artifactory: [
-    field("ARTIFACTORY_URL", false, true, true),
-    field("ARTIFACTORY_EMAIL"), field("ARTIFACTORY_PASSWORD", true),
+    field("ARTIFACTORY_URL", false, true, true,
+      { requiredWith: ["ARTIFACTORY_EMAIL", "ARTIFACTORY_PASSWORD"] }),
+    field("ARTIFACTORY_EMAIL", false, true, false,
+      { requiredWith: ["ARTIFACTORY_URL", "ARTIFACTORY_PASSWORD"] }),
+    field("ARTIFACTORY_PASSWORD", true, true, false,
+      { requiredWith: ["ARTIFACTORY_URL", "ARTIFACTORY_EMAIL"] }),
   ],
   jenkins: [
     field("JENKINS_URL", false, true, true, { aliases: ["JENKINS_BASE_URL"] }),
@@ -98,8 +102,12 @@ export function selection(servers) {
   return { servers: ids, groups: [...new Set(ids.map((id) => serverGroups[id]))] };
 }
 
+function effectiveKey(record, item) {
+  return [item.key, ...(item.aliases ?? [])].find((key) => record[key]) ?? item.key;
+}
+
 function effectiveValue(record, item) {
-  return record[item.key] || item.aliases?.map((key) => record[key]).find(Boolean);
+  return record[effectiveKey(record, item)] || undefined;
 }
 
 function validServiceUrl(value, key) {
@@ -180,8 +188,12 @@ export async function editCredentials({ servers, fields = [], environment = {}, 
     ...seedDefaults(allowed.map((item) => item.key), defaults, record), ...environment,
   });
   const errors = () => {
-    const invalid = validateFields(effective(), activeGroups, { optionalGroups });
-    const overridden = invalid.filter((error) => Object.hasOwn(environment, error.key));
+    const values = effective();
+    const invalid = validateFields(values, activeGroups, { optionalGroups });
+    const overridden = invalid.filter((error) => {
+      const item = allowed.find((candidate) => candidate.key === error.key);
+      return Object.hasOwn(environment, effectiveKey(values, item));
+    });
     if (overridden.length) {
       store.notify?.(overridden);
       throw new CredentialFlowError("invalid-environment");
