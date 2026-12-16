@@ -153,7 +153,7 @@
     {
       "id": "openshift",
       "package": "@nrs/openshift-mcp",
-      "packageVersion": "0.3.0",
+      "packageVersion": "0.4.0",
       "entrypoint": "packages/openshift-mcp/dist/index.js",
       "launcher": "raven-openshift",
       "access": "read-only"

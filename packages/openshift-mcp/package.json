@@ -1,6 +1,6 @@
 {
   "name": "@nrs/openshift-mcp",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Read-only OpenShift MCP server for RAVEN suite",
   "type": "module",
   "main": "dist/index.js",
