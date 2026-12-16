@@ -5,7 +5,8 @@ import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
-import { Writable } from "node:stream";
+import { Transform, Writable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   CredentialFlowError, editCredentials, groups, guidance, selection, serverGroups, validateFields,
@@ -22,7 +23,7 @@ const probes = {
   artifactory: "artifactory_ping",
 };
 const statuses = new Set([
-  "authenticated", "auth-pending-client", "needs-credentials", "invalid-url",
+  "authenticated", "auth-pending-client", "needs-credentials", "invalid-url", "invalid-value",
   "unauthorized", "forbidden", "unreachable", "timeout", "protocol-error", "provider-error",
 ]);
 
@@ -125,10 +126,24 @@ export function classifyFailure(error) {
   return "provider-error";
 }
 
-export async function verifyServers(servers, connect) {
+function probeStatus(id, result) {
+  if (!result.isError) return "authenticated";
+  const error = JSON.stringify(result);
+  if (id === "sonar" && error.includes("SonarQube Cloud project listing requires an organization argument.")) {
+    return "auth-pending-client";
+  }
+  return classifyFailure(error);
+}
+
+export async function verifyServers(servers, connect, settings = {}) {
   selection(servers);
   const results = {};
   for (const id of servers) {
+    const errors = validateFields(settings, [serverGroups[id]]);
+    if (errors.length) {
+      results[id] = { status: errors[0].code, protocol: false };
+      continue;
+    }
     let client;
     try {
       client = await connect(id);
@@ -140,13 +155,7 @@ export async function verifyServers(servers, connect) {
           continue;
         }
         const result = await client.callTool({ name: probe, arguments: {} }, undefined, { timeout: 10000 });
-        let status = "authenticated";
-        if (result.isError) {
-          const error = JSON.stringify(result);
-          status = id === "sonar" && error.includes("SonarQube Cloud project listing requires an organization argument.")
-            ? "auth-pending-client" : classifyFailure(error);
-        }
-        results[id] = { status, protocol: true };
+        results[id] = { status: probeStatus(id, result), protocol: true };
       } else {
         // Jarvis authenticates its upstream while establishing the proxy connection.
         results[id] = { status: id === "jarvis" ? "authenticated" : "auth-pending-client", protocol: true };
@@ -236,6 +245,61 @@ export async function setCredential({ key, store, ask }) {
   return { schemaVersion: 1, status: "saved", key };
 }
 
+function markerPrefixLength(text, marker) {
+  for (let size = Math.min(text.length, marker.length - 1); size > 0; size--) {
+    if (text.endsWith(marker.slice(0, size))) return size;
+  }
+  return 0;
+}
+
+function createPromptInput(source, rejectInput) {
+  const decoder = new StringDecoder("utf8");
+  let buffer = "";
+  let pasting = false;
+  let failed = false;
+  const reject = (code = "invalid-input") => {
+    failed = true;
+    buffer = "";
+    rejectInput(new CredentialFlowError(code));
+  };
+  const input = new Transform({
+    transform(chunk, _encoding, callback) {
+      if (failed) { callback(); return; }
+      buffer += decoder.write(chunk);
+      if (buffer.includes("\x03")) { reject("cancelled"); callback(); return; }
+      const forwarded = [];
+      while (buffer) {
+        const marker = pasting ? "\x1b[201~" : "\x1b[200~";
+        const index = buffer.indexOf(marker);
+        if (index < 0) {
+          if (pasting) break;
+          const keep = markerPrefixLength(buffer, marker);
+          forwarded.push(buffer.slice(0, buffer.length - keep));
+          buffer = buffer.slice(buffer.length - keep);
+          break;
+        }
+        const text = buffer.slice(0, index);
+        if (pasting && hasLineBreak(text)) { reject(); callback(); return; }
+        forwarded.push(text);
+        buffer = buffer.slice(index + marker.length);
+        pasting = !pasting;
+      }
+      const text = forwarded.join("");
+      // Check the whole input event before readline can submit or echo its first line.
+      if (hasLineBreak(text.replace(/(?:\r\n|[\r\n])$/, ""))) reject();
+      else input.push(text);
+      callback();
+    },
+    flush(callback) {
+      if (!failed && (pasting || buffer || decoder.end())) reject();
+      callback();
+    },
+  });
+  input.setRawMode = (mode) => source.setRawMode?.(mode);
+  Object.defineProperty(input, "isRaw", { get: () => source.isRaw });
+  return input;
+}
+
 async function main(options) {
   if (options.action === "describe") {
     return { schemaVersion: 1, actions: ["edit", "check", "verify", "inspect"],
@@ -254,12 +318,12 @@ async function main(options) {
     console.log("--set NAME: prompt for any setting; --unset NAME: remove one stored setting; --clear: confirm removal of all stored settings.");
     console.log("Windows and macOS use encrypted stores. Linux uses explicit environment variables only; no plaintext file is read automatically.");
     console.log("Ctrl+C, EOF, or closing the terminal cancels without saving. No client configuration is changed.");
+    console.log("Multiline paste is rejected before submission and cancels setup without saving; enter one line per setting.");
     return null;
   }
   if (options.action === "inspect") return (await credentialStore()).inspect();
-  if (options.action === "verify") return { schemaVersion: 1, results: await verifyServers(selection(options.servers).servers, connectServer) };
   const store = await credentialStore();
-  if (options.action !== "check" && !["win32", "darwin"].includes(process.platform)) {
+  if (!["check", "verify"].includes(options.action) && !["win32", "darwin"].includes(process.platform)) {
     throw new CredentialFlowError("credential-store-unsupported");
   }
   if (options.action === "import") return store.import(options.path);
@@ -271,9 +335,12 @@ async function main(options) {
   }
   const selected = options.servers ? selection(options.servers)
     : { servers: Object.keys(serverGroups), groups: Object.keys(groups) };
-  if (options.action === "check") {
+  if (["check", "verify"].includes(options.action)) {
     const { stored, defaults } = store.read();
     const effective = { ...defaults, ...stored, ...process.env };
+    if (options.action === "verify") {
+      return { schemaVersion: 1, results: await verifyServers(selected.servers, connectServer, effective) };
+    }
     return {
       schemaVersion: 1,
       errors: validateFields(effective, selected.groups),
@@ -299,17 +366,25 @@ async function main(options) {
     if (!muted) process.stdout.write(chunk, encoding);
     callback();
   } });
-  const rl = createInterface({ input: process.stdin, output, terminal: true, historySize: 0 });
-  let closed = false;
   let cancel;
+  let inputFailure;
+  const input = createPromptInput(process.stdin, (error) => {
+    inputFailure = error;
+    cancel?.(error);
+    rl.close();
+  });
+  const rl = createInterface({ input, output, terminal: true, historySize: 0 });
+  let closed = false;
   rl.on("close", () => { closed = true; cancel?.(new CredentialFlowError("cancelled")); });
   rl.on("SIGINT", () => rl.close());
   const cancelEntry = () => rl.close();
   process.once("SIGHUP", cancelEntry);
   process.once("SIGTERM", cancelEntry);
+  process.stdout.write("\x1b[?2004h");
+  process.stdin.pipe(input);
   try {
     const ask = (item) => new Promise((resolveAnswer, reject) => {
-      if (closed) { reject(new CredentialFlowError("cancelled")); return; }
+      if (closed) { reject(inputFailure ?? new CredentialFlowError("cancelled")); return; }
       cancel = reject;
       const requirement = item.required ? "required for selected setup" : "optional";
       const conditions = item.requiredWith?.length ? "; required with " + item.requiredWith.join("/") : "";
@@ -344,8 +419,11 @@ async function main(options) {
       ask,
     });
   } finally {
-    muted = false;
     rl.close();
+    process.stdin.unpipe(input);
+    input.destroy();
+    process.stdin.pause();
+    process.stdout.write("\x1b[?2004l");
     process.off("SIGHUP", cancelEntry);
     process.off("SIGTERM", cancelEntry);
   }

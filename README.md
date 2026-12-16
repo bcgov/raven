@@ -148,6 +148,9 @@ Other aliases and explicit shell/client environment overrides remain active.
 Supplying a dependent credential reopens its cleared prerequisite; enter
 `:clear` again to acknowledge leaving it unready.
 Ctrl+C, EOF, or closing the terminal cancels without saving.
+Multiline paste is rejected before submission and cancels setup without saving.
+Paste one line per setting; bracketed paste remains hidden until its complete
+contents have been checked.
 Leaving every value unchanged does not rewrite the store.
 Scoped repairs validate explicit shell/client environment overrides without
 copying them into storage. An invalid override reports `invalid-environment`;
@@ -167,7 +170,7 @@ node scripts/credential-flow.mjs verify --servers jarvis
 | No action / `edit` | Edit selected groups, or all integrations when unscoped. `--fields` repairs named fields and invalid dependencies; no provider calls or client-config writes. |
 | `inspect` / legacy `--verify` | Offline stored-key inspection: names and `set`/`cleared` status, never values. Missing or unreadable stores fail. |
 | `check --servers ...` | Validate stored settings plus explicit environment overrides without contacting providers; exit 2 if invalid. |
-| `verify --servers ...` | Bounded read-only MCP/provider checks; exit 2 if any server remains unverified. No scans or browser sign-in. |
+| `verify --servers ...` | Validate effective settings, then run bounded read-only MCP/provider checks only for configured servers; exit 2 if any server remains unverified. No scans or browser sign-in. |
 | `describe` / `help` | Show the versioned capability contract without reading credentials, or explain actions and prompt semantics. |
 
 Windows accepts `-Action`, `-Servers`, and `-Fields`; `-Verify` remains offline
@@ -183,6 +186,8 @@ read-only operation in the actual client. Missing local settings report
 `needs-credentials`, distinct from provider failures. RFC Buddy search is never a setup
 probe because it changes a baseline. Installation is independent of
 authentication: repairing a token or URL must not reinstall or delete the runtime.
+Invalid local URLs or setting values report `invalid-url` or `invalid-value`
+without connecting that server; other selected servers are still checked.
 
 | To | macOS | Windows |
 |----|-------|---------|

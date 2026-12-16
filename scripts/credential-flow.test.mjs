@@ -6,6 +6,16 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CredentialFlowError, editCredentials, parseOptions, selection, setCredential, validateFields, verifyServers } from "./credential-flow.mjs";
 
+const verificationSettings = {
+  GITHUB_TOKEN: "synthetic", GITHUB_REPOSITORY_ALLOWLIST: "example/*",
+  ADO_BASE_URL: "https://example.test/tfs", ADO_PAT: "synthetic",
+  SONARQUBE_URL: "https://example.test", SONARQUBE_TOKEN: "synthetic",
+  ARTIFACTORY_URL: "https://example.test", ARTIFACTORY_EMAIL: "synthetic", ARTIFACTORY_PASSWORD: "synthetic",
+  JARVIS_BASE_URL: "https://example.test", JARVIS_TOKEN: "synthetic",
+  RFCBUDDY_URL: "https://example.test", RFCBUDDY_PAT: "synthetic",
+  JENKINS_URL: "https://example.test",
+};
+
 describe("scoped credential entry", () => {
   it.each([
     ["ado", "ADO_PAT", { ADO_BASE_URL: "https://example.test/tfs" }],
@@ -443,6 +453,49 @@ it("keeps explicit clearing distinct from a blank legacy --set answer", async ()
 });
 
 describe("readiness", () => {
+  it("reports missing configuration without connecting or probing any selected server", async () => {
+    const connected = [];
+    const results = await verifyServers(["github", "rfcbuddy"], async (id) => {
+      connected.push(id);
+      return {
+        listTools: async () => ({ tools: [{ name: "github_health", annotations: { readOnlyHint: true } }] }),
+        callTool: async () => ({ content: [{ type: "text", text: "healthy" }] }),
+        close: async () => {},
+      };
+    }, { GITHUB_TOKEN: "synthetic" });
+    expect(results).toEqual({
+      github: { status: "needs-credentials", protocol: false },
+      rfcbuddy: { status: "needs-credentials", protocol: false },
+    });
+    expect(connected).toEqual([]);
+  });
+
+  it.each([
+    [{ RFCBUDDY_URL: "invalid", RFCBUDDY_PAT: "synthetic" }, "invalid-url"],
+    [{ GITHUB_TOKEN: "synthetic", GITHUB_REPOSITORY_ALLOWLIST: "example/*", GITHUB_ENABLE_MERGE: "invalid" }, "invalid-value"],
+  ])("returns a configuration failure for %j without probing providers", async (settings, status) => {
+    const server = status === "invalid-url" ? "rfcbuddy" : "github";
+    const results = await verifyServers([server], async () => { throw new Error("must not connect"); }, settings);
+    expect(results).toEqual({ [server]: { status, protocol: false } });
+  });
+
+  it("still verifies a configured server when another selected server lacks settings", async () => {
+    const connected = [];
+    const results = await verifyServers(["rfcbuddy", "github"], async (id) => {
+      connected.push(id);
+      return {
+        listTools: async () => ({ tools: [{ name: "github_health", annotations: { readOnlyHint: true } }] }),
+        callTool: async () => ({ content: [{ type: "text", text: "healthy" }] }),
+        close: async () => {},
+      };
+    }, { GITHUB_TOKEN: "synthetic", GITHUB_REPOSITORY_ALLOWLIST: "example/*" });
+    expect(connected).toEqual(["github"]);
+    expect(results).toEqual({
+      rfcbuddy: { status: "needs-credentials", protocol: false },
+      github: { status: "authenticated", protocol: true },
+    });
+  });
+
   it("defers Cloud organization and Jenkins browser authentication to the actual client", async () => {
     const calls = [];
     const results = await verifyServers(["sonar", "jenkins"], async () => ({
@@ -456,7 +509,7 @@ describe("readiness", () => {
           text: "SonarQube Cloud project listing requires an organization argument." }] };
       },
       close: async () => {},
-    }));
+    }), verificationSettings);
     expect(calls).toEqual(["sonar_list_projects"]);
     expect(results.sonar.status).toBe("auth-pending-client");
     expect(results.jenkins.status).toBe("auth-pending-client");
@@ -466,7 +519,7 @@ describe("readiness", () => {
     const results = await verifyServers(["github", "jarvis"], async (id) => ({
       listTools: async () => ({ tools: [] }),
       close: async () => { if (id === "github") throw new Error("synthetic-close-failure"); },
-    }));
+    }), verificationSettings);
     expect(results.github).toEqual({ status: "protocol-error", protocol: false });
     expect(results.jarvis.status).toBe("authenticated");
   });
@@ -480,7 +533,7 @@ describe("readiness", () => {
         callTool: async ({ name }) => { called.push(name); return { content: [{ text: "private provider data" }] }; },
         close: async () => {},
       };
-    });
+    }, verificationSettings);
 
     expect(results.github.status).toBe("authenticated");
     expect(results.jarvis.status).toBe("unauthorized");
@@ -497,7 +550,7 @@ describe("readiness", () => {
         callTool: async () => { throw new Error("must not call"); },
         close: async () => {},
       };
-    });
+    }, verificationSettings);
     expect(results.github.status).toBe("auth-pending-client");
     expect(results.jarvis.status).toBe("forbidden");
   });
@@ -530,14 +583,14 @@ it.each([
     listTools: async () => ({ tools }),
     callTool: async () => ({ isError: true, content: [{ type: "text", text: message }] }),
     close: async () => {},
-  }));
+  }), verificationSettings);
   expect(result).toEqual({ [server]: { status, protocol: true } });
 });
 
 it("classifies a missing setting during connection without exposing the diagnostic", async () => {
   const result = await verifyServers(["github"], async () => {
     throw new Error("GITHUB_TOKEN is not set. Run credential setup.");
-  });
+  }, verificationSettings);
   expect(result).toEqual({ github: { status: "needs-credentials", protocol: false } });
 });
 
@@ -565,6 +618,132 @@ it("rejects ignored describe arguments in both the parser and executable", () =>
     { encoding: "utf8", timeout: 10000 });
   expect(result.status).toBe(2);
   expect(JSON.parse(result.stdout).error).toBe("invalid-arguments");
+});
+
+it.each([{}, { GITHUB_REPOSITORY_ALLOWLIST: "example/*" },
+  { GITHUB_REPOSITORY_ALLOWLIST: "example/*", GITHUB_TOKEN: "" }])(
+  "validates stored settings plus environment overrides before executable verification: %j", (overrides) => {
+    const directory = mkdtempSync(join(tmpdir(), "raven-verify-settings-"));
+    try {
+      const scripts = join(directory, "scripts");
+      const sdk = join(directory, "node_modules", "@modelcontextprotocol", "sdk");
+      mkdirSync(scripts);
+      mkdirSync(join(directory, "packages", "auth", "dist"), { recursive: true });
+      mkdirSync(sdk, { recursive: true });
+      for (const name of ["credential-flow.mjs", "setup-credentials.lib.mjs", "setup-credentials-mac.lib.mjs"]) {
+        copyFileSync(fileURLToPath(new URL(name, import.meta.url)), join(scripts, name));
+      }
+      writeFileSync(join(directory, "packages", "auth", "dist", "load-env.js"),
+        'export function readDpapiRecord() { return { GITHUB_TOKEN: "synthetic" }; }');
+      writeFileSync(join(directory, "server-catalog.json"), JSON.stringify({
+        servers: [{ id: "github", package: "@nrs/github-mcp", entrypoint: "unused" }],
+      }));
+      writeFileSync(join(sdk, "package.json"), JSON.stringify({
+        type: "module", exports: { "./client/index.js": "./client.mjs", "./client/stdio.js": "./transport.mjs" },
+      }));
+      writeFileSync(join(sdk, "client.mjs"), `
+        export class Client {
+          async connect() { console.log("fixture-connected"); }
+          async listTools() { return { tools: [{ name: "github_health", annotations: { readOnlyHint: true } }] }; }
+          async callTool() { return { content: [{ type: "text", text: "private-provider-data" }] }; }
+          async close() {}
+        }
+      `);
+      writeFileSync(join(sdk, "transport.mjs"), 'export class StdioClientTransport {}');
+      const env = { ...process.env };
+      for (const key of ["GITHUB_TOKEN", "GITHUB_REPOSITORY_ALLOWLIST", "GITHUB_API_URL",
+        "GITHUB_ENABLE_AUTOFIX", "GITHUB_ENABLE_MERGE", "GITHUB_TIMEOUT_MS"]) delete env[key];
+      Object.assign(env, overrides);
+      const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+        import { pathToFileURL } from "node:url";
+        Object.defineProperty(process, "platform", { value: "win32" });
+        const helper = process.argv[1];
+        process.argv[1] = "fixture-runner.mjs";
+        const { runCredentialCli } = await import(pathToFileURL(helper));
+        await runCredentialCli(["verify", "--servers", "github"]);
+      `, join(scripts, "credential-flow.mjs")], { env, encoding: "utf8", timeout: 10000 });
+      const configured = Boolean(overrides.GITHUB_REPOSITORY_ALLOWLIST) && overrides.GITHUB_TOKEN !== "";
+      expect(result.status, result.stderr).toBe(configured ? 0 : 2);
+      const outcome = JSON.parse(result.stdout.trim().split("\n").at(-1));
+      expect(outcome.results.github).toEqual({
+        status: configured ? "authenticated" : "needs-credentials", protocol: configured,
+      });
+      expect(result.stdout.includes("fixture-connected")).toBe(configured);
+      expect(result.stdout).not.toContain("private-provider-data");
+      expect(result.stdout).not.toContain("synthetic");
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  },
+);
+
+it.each([
+  ["LF paste", ["first-piece\nsecond-private-piece\n"]],
+  ["CRLF paste", ["first-piece\r\nsecond-private-piece\r\n"]],
+  ["fragmented bracketed paste", ["\x1b[20", "0~first-piece\n", "second-private-piece\n\x1b[2", "01~"]],
+  ["unterminated bracketed paste", ["\x1b[200~first-piece\nsecond-private-piece"]],
+  ["Ctrl+C during bracketed paste", ["\x1b[200~first-piece", "\x03"], undefined, "cancelled"],
+  ["single-line Unicode paste", ["\x1b[200~a\u0313-\u1403-\u00e9-e\u0301-\u{1f985}", "\x1b[201~", "\r"],
+    "a\u0313-\u1403-\u00e9-e\u0301-\u{1f985}"],
+])("handles %s at the secret input boundary without leaking input", (_name, chunks, expected, failure = "invalid-input") => {
+  const directory = mkdtempSync(join(tmpdir(), "raven-secret-paste-"));
+  try {
+    const scripts = join(directory, "scripts");
+    mkdirSync(scripts);
+    mkdirSync(join(directory, "packages", "auth", "dist"), { recursive: true });
+    for (const name of ["credential-flow.mjs", "setup-credentials.lib.mjs", "setup-credentials-mac.lib.mjs"]) {
+      copyFileSync(fileURLToPath(new URL(name, import.meta.url)), join(scripts, name));
+    }
+    writeFileSync(join(directory, "packages", "auth", "dist", "load-env.js"), `
+      export function readDpapiRecord() { return {}; }
+      export function updateDpapiRecord(update) {
+        const record = update({});
+        if (record.GITHUB_TOKEN !== ${JSON.stringify(expected)}) throw new Error("unexpected credential saved");
+        console.log("fixture-saved");
+      }
+    `);
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      import { pathToFileURL } from "node:url";
+      import { PassThrough } from "node:stream";
+      const input = new PassThrough();
+      input.isTTY = true;
+      input.setRawMode = (mode) => { input.isRaw = mode; };
+      Object.defineProperty(process, "stdin", { value: input });
+      Object.defineProperty(process, "platform", { value: "win32" });
+      Object.defineProperty(process.stdout, "isTTY", { value: true });
+      const write = process.stdout.write.bind(process.stdout);
+      let feeding = false;
+      process.stdout.write = (text, ...args) => {
+        const result = write(text, ...args);
+        if (!feeding && String(text).includes("GITHUB_TOKEN (")) {
+          feeding = true;
+          const chunks = ${JSON.stringify(chunks)};
+          const feed = () => {
+            if (chunks.length) { input.write(chunks.shift()); setImmediate(feed); }
+            else input.end();
+          };
+          setImmediate(feed);
+        }
+        return result;
+      };
+      const helper = process.argv[1];
+      process.argv[1] = "fixture-runner.mjs";
+      const { runCredentialCli } = await import(pathToFileURL(helper));
+      await runCredentialCli(["--set", "GITHUB_TOKEN"]);
+      console.log("fixture-raw:" + input.isRaw);
+    `, join(scripts, "credential-flow.mjs")], { encoding: "utf8", timeout: 10000 });
+    expect(result.status, result.stderr).toBe(expected ? 0 : 1);
+    if (expected) {
+      expect(result.stdout).toContain('"status":"saved"');
+      expect(result.stdout).toContain("fixture-saved");
+      expect(result.stdout).not.toContain(expected);
+    } else {
+      expect(result.stdout).toContain(`"error":"${failure}"`);
+      expect(result.stdout).not.toContain("fixture-saved");
+    }
+    expect(result.stdout).not.toContain("first-piece");
+    expect(result.stdout).not.toContain("second-private-piece");
+    expect(result.stderr).not.toContain("second-private-piece");
+    expect(result.stdout).toContain("fixture-raw:false");
+  } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
 it.each([
@@ -824,13 +1003,17 @@ it("rejects a surviving non-MCP process and retries corrected authentication in 
   const helper = join(directory, "scripts", "credential-flow.mjs");
   const server = join(directory, "server.mjs");
   const run = (token) => spawnSync(process.execPath, [helper, "verify", "--servers", "jarvis"], {
-    env: { ...process.env, HOME: directory, USERPROFILE: directory, RAVEN_TEST_TOKEN: token },
+    env: { ...process.env, HOME: directory, USERPROFILE: directory, RAVEN_TEST_TOKEN: token,
+      JARVIS_BASE_URL: "https://example.test", JARVIS_TOKEN: "synthetic" },
     encoding: "utf8", timeout: 30000,
   });
   try {
     mkdirSync(join(directory, "scripts"));
     mkdirSync(join(directory, "packages", "auth", "dist"), { recursive: true });
-    writeFileSync(join(directory, "packages", "auth", "dist", "load-env.js"), "");
+    writeFileSync(join(directory, "packages", "auth", "dist", "load-env.js"), `
+      export function readDpapiRecord() { return {}; }
+      export function readKeychainRecord() { return {}; }
+    `);
     writeFileSync(join(directory, "server-catalog.json"), JSON.stringify({
       servers: [{ id: "jarvis", package: "@test/jarvis", entrypoint: "server.mjs" }],
     }));
