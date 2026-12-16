@@ -1,6 +1,6 @@
 {
   "name": "@nrs/jarvis-mcp",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Secure Local Proxy to Remote Jarvis MCP Server",
   "type": "module",
   "main": "dist/index.js",

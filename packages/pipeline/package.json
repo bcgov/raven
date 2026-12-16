@@ -1,6 +1,6 @@
 {
   "name": "@nrs/pipeline",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Autonomous DevOps pipeline orchestrator for RAVEN suite",
   "type": "module",
   "main": "dist/index.js",

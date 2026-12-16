@@ -2,7 +2,14 @@ import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ApiException } from "@kubernetes/client-node";
 import { PiScrubber } from "@nrs/auth";
-import { KubeOpenShiftReader, type KubeObject, type OpenShiftReader } from "./openshift-client.js";
+import { loadOpenShiftWriteConfig, type OpenShiftWriteConfig } from "./config.js";
+import {
+  KubeOpenShiftReader,
+  KubeOpenShiftWriter,
+  type KubeObject,
+  type OpenShiftReader,
+  type OpenShiftWriter,
+} from "./openshift-client.js";
 import {
   allowedNamespaces,
   assertAllowedKind,
@@ -14,6 +21,9 @@ import {
   resolveNamespace,
 } from "./policy.js";
 import { podUsesImage, redactSecrets, sanitizeObject, summarizeEvent, summarizePod } from "./sanitize.js";
+import { OpenShiftWriteAudit, type OpenShiftWriteAuditSink } from "./write-audit.js";
+import { WriteGuard } from "./write-guard.js";
+import { registerWriteTools } from "./write-tools.js";
 
 const pi = new PiScrubber();
 
@@ -165,18 +175,39 @@ export interface OpenShiftServerOptions {
   reader?: OpenShiftReader;
   /** Creates the kubeconfig-backed reader on first use and again after a 401, so a fresh `oc login` takes effect. */
   readerFactory?: () => OpenShiftReader;
+  /** Injected writer for tests. */
+  writer?: OpenShiftWriter;
+  /** Creates a fresh kubeconfig-backed writer; useful after a 401. */
+  writerFactory?: () => OpenShiftWriter;
+  /** Parsed write configuration for tests; production defaults to environment variables. */
+  writeConfig?: OpenShiftWriteConfig;
+  /** Injectable audit writer for tests. */
+  writeAudit?: OpenShiftWriteAuditSink;
+  /** Injectable clock for deterministic confirmation expiry tests. */
+  now?: () => number;
 }
 
 export function createOpenShiftServer(options: OpenShiftServerOptions = {}): McpServer {
-  const server = new McpServer({ name: "raven-openshift", version: "0.3.0" });
+  const server = new McpServer({ name: "raven-openshift", version: "0.4.1" });
   const createReader = options.readerFactory ?? (() => new KubeOpenShiftReader());
-  let reader = options.reader;
+  const createWriter = options.writerFactory ?? (() => new KubeOpenShiftWriter());
+  let reader = options.reader ?? options.writer;
+  let writer = options.writer;
   const client = (): OpenShiftReader => (reader ??= createReader());
+  const writeClient = (): OpenShiftWriter => (writer ??= createWriter());
+  const writeConfig = options.writeConfig ?? loadOpenShiftWriteConfig();
+  const writeAudit = options.writeAudit ?? new OpenShiftWriteAudit(writeConfig.auditDir);
+  let writeGuard: WriteGuard | undefined;
+  const guard = (): WriteGuard => (writeGuard ??= new WriteGuard(writeConfig, writeClient(), writeAudit, options.now));
   const run = async (fn: () => Promise<unknown>): Promise<ToolResult> => {
     try {
       return respond(await fn());
     } catch (err) {
-      if (!options.reader && err instanceof ApiException && err.code === 401) reader = undefined;
+      if (!options.reader && !options.writer && err instanceof ApiException && err.code === 401) reader = undefined;
+      if (!options.writer && err instanceof ApiException && err.code === 401) {
+        writer = undefined;
+        writeGuard = undefined;
+      }
       return fail(err);
     }
   };
@@ -438,6 +469,8 @@ export function createOpenShiftServer(options: OpenShiftServerOptions = {}): Mcp
         return sanitizeObject(object);
       }),
   );
+
+  registerWriteTools({ server, config: writeConfig, guard, reader: client, writer: writeClient, run });
 
   return server;
 }

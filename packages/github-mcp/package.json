@@ -1,6 +1,6 @@
 {
   "name": "@nrs/github-mcp",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "GitHub MCP server for RAVEN suite — GHAS security findings, code scanning, secret scanning, Dependabot, issues, and pull requests via the GitHub REST API",
   "type": "module",
   "main": "dist/index.js",
@@ -9,7 +9,9 @@
     ".": "./dist/index.js",
     "./client": "./dist/exports.js"
   },
-  "bin": { "raven-github-mcp": "dist/index.js" },
+  "bin": {
+    "raven-github-mcp": "dist/index.js"
+  },
   "scripts": {
     "build": "tsc --build",
     "start": "node dist/index.js"

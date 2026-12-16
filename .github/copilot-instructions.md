@@ -405,11 +405,12 @@ For US Cloud scans (`sonarqube.us`), pass `-Dsonar.region=us` in `extraArgs`; sc
 
 ### OpenShift (READ-ONLY)
 
-Uses the kubeconfig written by `oc login` (optional `KUBECONFIG`, `OPENSHIFT_CONTEXT`). `OPENSHIFT_ALLOWED_NAMESPACES` is required (the server will not start without it) and restricts reads to named projects; cluster-scoped kinds are refused. Secrets, ServiceAccounts, RBAC and identity resources are always refused; credential-like fields, URL passwords and private keys are redacted.
+Uses the kubeconfig written by `oc login` (optional `KUBECONFIG`, `OPENSHIFT_CONTEXT`). `OPENSHIFT_ALLOWED_NAMESPACES` is required (the server will not start without it) and restricts reads and writes to named projects; cluster-scoped kinds are refused for writes. The default runtime is read-only. Writes require `OPENSHIFT_WRITE_ENABLED=true` plus an explicit `OPENSHIFT_WRITE_TOOLSETS` entry; rollout and scale tools additionally enforce dry-run, actor/cluster-bound single-use confirmation, namespace/host allow-lists, RBAC preflight, optimistic locking, and audit. Secrets, ServiceAccounts, RBAC and identity resources are always refused; credential-like fields, URL passwords and private keys are redacted.
 - `openshift_list_projects` / `openshift_list_pods` / `openshift_get_pod` — Project and pod inventory with container images and resolved digests.
 - `openshift_find_pods_by_image` — Map a Sysdig image digest or reference to the running pods and their owners.
 - `openshift_list_events` / `openshift_get_pod_logs` — Diagnose rollouts and crashes (logs are tail-capped and PI-scrubbed).
 - `openshift_list_resources` / `openshift_get_resource` — Read any other permitted kind (Deployment, BuildConfig, Build, ImageStream, Route, …).
+- `openshift_rollout_status` — Read-only bounded rollout wait. Opt-in write tools (`rollout`, `scale`) are documented in the package README and remain unavailable until configured.
 
 Sysdig → code chain: Sysdig finding (image digest) → `openshift_find_pods_by_image` → `openshift_get_resource` on the owning Deployment/Build → source repo and commit.
 

@@ -23,6 +23,8 @@ const DNS_LABEL = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
 const RESOURCE_NAME = /^[A-Za-z0-9][-A-Za-z0-9._:@]*$/;
 const API_VERSION = /^([a-z0-9]([-a-z0-9.]*[a-z0-9])?\/)?v[0-9]+((alpha|beta)[0-9]+)?$/;
 const KIND = /^[A-Z][A-Za-z0-9]*$/;
+const DIGEST = /^sha256:[0-9a-f]{64}$/;
+const REPOSITORY_DIGEST = /^(?:[A-Za-z0-9._:/-]+)@(sha256:[0-9a-f]{64})$/;
 
 export function isValidName(value: string): boolean {
   return value.length <= 253 && DNS_SUBDOMAIN.test(value);
@@ -43,6 +45,27 @@ export function isValidApiVersion(value: string): boolean {
 
 export function isValidKind(value: string): boolean {
   return value.length <= 63 && KIND.test(value);
+}
+
+export function parseImageDigest(value: string): string {
+  const digest = DIGEST.test(value) ? value : REPOSITORY_DIGEST.exec(value)?.[1];
+  if (!digest) {
+    throw new Error(
+      `Image '${value}' is not digest-pinned. Use sha256:<64 lowercase hex> or repository@sha256:<64 lowercase hex>.`,
+    );
+  }
+  return digest;
+}
+
+export function imageAtDigest(currentImage: string, image: string): string {
+  const digest = parseImageDigest(image);
+  if (REPOSITORY_DIGEST.test(image)) return image;
+  const at = currentImage.indexOf("@");
+  const tag = currentImage.lastIndexOf(":");
+  const slash = currentImage.lastIndexOf("/");
+  const repository = at >= 0 ? currentImage.slice(0, at) : tag > slash ? currentImage.slice(0, tag) : currentImage;
+  if (!repository) throw new Error(`Cannot infer a repository from current image '${currentImage}'. Pass repository@${digest}.`);
+  return `${repository}@${digest}`;
 }
 
 /** Throw when a kind is outside the read surface this server will expose. */

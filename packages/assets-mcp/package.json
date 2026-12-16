@@ -1,6 +1,6 @@
 {
   "name": "@nrs/assets-mcp",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Jira Assets / Insight MCP server for RAVEN suite",
   "type": "module",
   "main": "dist/index.js",
