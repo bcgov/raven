@@ -21,7 +21,7 @@ loadEnv();
 const releaseSmokeTest = process.env.RAVEN_RELEASE_SMOKE_TEST === "1";
 const token = releaseSmokeTest ? "release-smoke-test" : process.env.JARVIS_TOKEN;
 if (!token) {
-  console.error("Error: JARVIS_TOKEN is not defined in the secure credential store (DPAPI or .env).");
+  console.error("Error: JARVIS_TOKEN is not defined in the secure credential store (macOS keychain or Windows DPAPI file).");
   process.exit(1);
 }
 

@@ -24,7 +24,7 @@ The Server Monitor UI is an Express web application that shells out to SSH-based
 1. **Node.js** >= 20
 2. **RAVEN monorepo built** — `npm run build` from the project root
 3. **VPN connection** — Required to SSH into BC Gov servers
-4. **Server credentials** — `SERVER_A_PASSWORD` in `~/.raven/.env`
+4. **Server credentials** — `SERVER_A_PASSWORD` in the RAVEN credential store (setup-credentials script)
 5. **CLI tools** — SSH-based scripts installed in `~/bin/` (see [CLI Tools](#cli-tools) below)
 6. **Server config** — `~/bin/servers.conf` defining your server inventory
 
@@ -69,7 +69,7 @@ The script starts the server detached via `nohup`, logging to `~/.raven/logs/ser
 
 ## Environment Variables
 
-Set these in `~/.raven/.env`:
+Store these with the setup-credentials script (prompted, or `--set NAME` / `-Set NAME`):
 
 | Variable | Required | Default | Purpose |
 |----------|----------|---------|---------|
@@ -213,10 +213,10 @@ Runs every 30 minutes (and once on startup):
 
 | Problem | Solution |
 |---------|----------|
-| `SERVER_A_PASSWORD must be set` | Add `SERVER_A_PASSWORD` to `~/.raven/.env` |
+| `SERVER_A_PASSWORD must be set` | Add `SERVER_A_PASSWORD` with the setup-credentials script |
 | `Connection refused` on port 3777 | Check `./start.sh status`. Rebuild with `npm run build` if needed |
 | CLI tool not found | Ensure scripts are in `~/bin/` (or set `SERVER_TOOLS_BIN`). Check they're executable: `chmod +x ~/bin/server-*` |
 | SSH timeout | Verify VPN is connected and the server is reachable |
 | No data in Trends | The background collector runs every 30 min. Wait for at least one cycle, or check `~/.raven/server-ui-data.json` |
-| Email alerts not sending | Set `SMTP_HOST` in `~/.raven/.env`. Test via the Alerts view's "Send Test Email" button |
+| Email alerts not sending | Store `SMTP_HOST` with the setup-credentials script. Test via the Alerts view's "Send Test Email" button |
 | Stale PID file | `./start.sh stop` then `./start.sh` — or delete `.server.pid` manually |

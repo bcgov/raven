@@ -357,7 +357,7 @@ describe("searchLogs (stdout/stderr selection)", () => {
   it("surfaces a genuine error from stderr when stdout is empty", async () => {
     sshExecMock.mockResolvedValue({
       stdout: "",
-      stderr: "SERVER_A_PASSWORD not set. Add it to ~/.raven/.env.",
+      stderr: "SERVER_A_PASSWORD not set. Add it to the RAVEN credential store (setup-credentials script).",
       exitCode: 1,
     });
     const { output, exitCode } = await searchLogs(entry, params);

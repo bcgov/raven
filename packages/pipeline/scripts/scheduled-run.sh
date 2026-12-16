@@ -16,7 +16,7 @@
 #   RAVEN_LOG_DIR          log directory (default: ~/.raven/logs)
 #
 # Behaviour:
-#   - Pre-flight: if the Atlassian host from ~/.raven/.env is unreachable
+#   - Pre-flight: if the Atlassian host (ATLASSIAN_BASE_URL) is unreachable
 #     (machine off VPN), exits 0 with a log line instead of failing noisily.
 #   - Runs a single fresh pipeline pass; the pipeline's persistent triage
 #     cooldown keeps repeat runs from re-commenting on known errors.
@@ -73,17 +73,27 @@ fi
 echo $$ > "$LOCK_DIR/pid"
 trap 'rm -rf "$LOCK_DIR" 2>/dev/null' EXIT
 
-# Pre-flight: reachability of the Atlassian base host (VPN check). Reads only
-# the URL variable from ~/.raven/.env — never secrets.
-ATLASSIAN_HOST="$(grep -m1 '^ATLASSIAN_BASE_URL=' "$HOME/.raven/.env" 2>/dev/null \
-  | cut -d= -f2- | sed -E -e 's|^"||' -e 's|"$||' -e 's|^https?://||' -e 's|/.*||' || true)"
+# Pre-flight: reachability of the Atlassian base host (VPN check). Uses the
+# ATLASSIAN_BASE_URL environment variable when set; otherwise asks the RAVEN
+# loader (OS credential store) for that one URL — never secrets.
+ATLASSIAN_URL="${ATLASSIAN_BASE_URL:-}"
+LOAD_ENV_JS="$REPO/packages/auth/dist/load-env.js"
+if [ -z "$ATLASSIAN_URL" ] && [ -f "$LOAD_ENV_JS" ]; then
+  ATLASSIAN_URL="$(node --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    const { loadEnv, loadEnvVar } = await import(pathToFileURL(process.argv[1]).href);
+    loadEnv({ warn: () => {} });
+    process.stdout.write(loadEnvVar("ATLASSIAN_BASE_URL") ?? "");
+  ' "$LOAD_ENV_JS" 2>/dev/null || true)"
+fi
+ATLASSIAN_HOST="$(printf '%s' "$ATLASSIAN_URL" | sed -E -e 's|^https?://||' -e 's|/.*||')"
 if [ -n "$ATLASSIAN_HOST" ]; then
   if ! nc -z -w 5 "$ATLASSIAN_HOST" 443 2>/dev/null; then
     log "SKIP: Atlassian host unreachable (off VPN?) — not running"
     exit 0
   fi
 else
-  log "WARN: could not determine Atlassian host from ~/.raven/.env — skipping pre-flight"
+  log "WARN: could not determine Atlassian host (ATLASSIAN_BASE_URL is not set or stored) — skipping pre-flight"
 fi
 
 CMD=(node "$REPO/packages/pipeline/dist/index.js"

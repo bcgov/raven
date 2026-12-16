@@ -30,6 +30,13 @@ afterEach(async () => {
 });
 
 describe("Jenkins MCP server", () => {
+  it("falls back to the stored password when an optional token was explicitly cleared", () => {
+    expect(configuredBasicAuthCredentials({
+      JENKINS_USER: "synthetic-user", JENKINS_TOKEN: "", JENKINS_API_TOKEN: "",
+      JENKINS_PASSWORD: "synthetic-password",
+    })).toEqual({ user: "synthetic-user", password: "synthetic-password" });
+  });
+
   it("uses dedicated Jenkins credentials", () => {
     expect(configuredBasicAuthCredentials({
       JENKINS_USER: "jenkins-bot",
@@ -393,12 +400,11 @@ describe("Jenkins MCP server", () => {
     })).toBeNull();
   });
 
-  it("includes Jenkins credentials in the Windows DPAPI setup script", async () => {
-    const script = await readFile(new URL("../../../../scripts/setup-credentials.ps1", import.meta.url), "utf8");
-
+  it("includes Jenkins credentials in the shared setup catalog", async () => {
+    const { groups }: { groups: Record<string, { key: string }[]> } =
+      await import(new URL("../../../../scripts/setup-credentials.lib.mjs", import.meta.url).href);
     for (const key of ["JENKINS_URL", "JENKINS_USER", "JENKINS_TOKEN", "JENKINS_PASSWORD"]) {
-      expect(script).toContain(`Prompt-Value "${key}"`);
-      expect(script).toContain(`$creds["${key}"]`);
+      expect(groups.jenkins.some((field) => field.key === key)).toBe(true);
     }
   });
 

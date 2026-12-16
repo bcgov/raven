@@ -61,6 +61,16 @@ describe("JenkinsClient helpers", () => {
 });
 
 describe("JenkinsClient read operations", () => {
+  it("uses the URL alias after its primary optional override was cleared", async () => {
+    vi.stubEnv("JENKINS_URL", "");
+    vi.stubEnv("JENKINS_BASE_URL", "https://jenkins.example.test");
+    const fetch = vi.fn<AuthenticatedFetch>().mockResolvedValue(jsonResponse({ nodeName: "fixture" }));
+    try {
+      await new JenkinsClient(fetch).getControllerInfo();
+      expect(String(fetch.mock.calls[0][0])).toContain("https://jenkins.example.test/");
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("reads controller details and Jenkins version headers", async () => {
     const fetch = vi.fn<AuthenticatedFetch>().mockResolvedValue(jsonResponse(
       { nodeName: "built-in", useSecurity: true },

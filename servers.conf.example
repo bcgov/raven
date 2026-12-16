@@ -1,5 +1,5 @@
 # servers.conf — Server Monitor configuration
-# Copy to ~/bin/servers.conf (or set SERVER_TOOLS_BIN in ~/.raven/.env to use a different location)
+# Copy to ~/bin/servers.conf (or store SERVER_TOOLS_BIN with the setup-credentials script to use a different location)
 #
 # The server-mcp (Server Monitor) reads this file at startup.
 # It will refuse to start if this file is missing or contains no entries.

@@ -207,7 +207,7 @@ test("workspace packages include package-root runtime assets", () => {
   );
 });
 
-test("release bundle includes both credential setup scripts and their helper", () => {
+test("release bundle includes legacy and scoped credential helpers", () => {
   const directory = mkdtempSync(join(tmpdir(), "raven-setup-bundle-"));
   try {
     copySetupScripts(directory);
@@ -215,6 +215,8 @@ test("release bundle includes both credential setup scripts and their helper", (
       "setup-credentials.ps1",
       "setup-credentials-mac.mjs",
       "setup-credentials-mac.lib.mjs",
+      "setup-credentials.lib.mjs",
+      "credential-flow.mjs",
     ]) {
       assert.equal(
         readFileSync(join(directory, "scripts", name), "utf8"),

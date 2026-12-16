@@ -1,4 +1,4 @@
-import { isSessionExpired } from "@nrs/auth";
+import { isSessionExpired, credentialSetupHint } from "@nrs/auth";
 import type { AuthenticatedFetch } from "@nrs/auth";
 import type {
   JenkinsAgent,
@@ -93,9 +93,9 @@ export class JenkinsClient {
 
   constructor(fetch: AuthenticatedFetch, baseUrl?: string) {
     this.fetch = fetch;
-    const configuredBaseUrl = baseUrl ?? process.env["JENKINS_URL"] ?? process.env["JENKINS_BASE_URL"];
+    const configuredBaseUrl = baseUrl || process.env["JENKINS_URL"] || process.env["JENKINS_BASE_URL"];
     if (!configuredBaseUrl) {
-      throw new Error("JENKINS_URL or JENKINS_BASE_URL is not set. Add the Jenkins base URL to ~/.raven/.env.");
+      throw new Error("JENKINS_URL or JENKINS_BASE_URL is not set. " + credentialSetupHint());
     }
     this.baseUrl = normalizeJenkinsBaseUrl(
       configuredBaseUrl

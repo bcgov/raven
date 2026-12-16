@@ -24,7 +24,7 @@ function getToken(): string {
   const token = process.env.RFCBUDDY_PAT;
   if (!token) {
     throw new Error(
-      "RFCBUDDY_PAT is not set in environment or ~/.raven/.env"
+      "RFCBUDDY_PAT is not set in environment or the RAVEN credential store"
     );
   }
   return token;

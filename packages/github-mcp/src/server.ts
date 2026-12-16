@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { PiScrubber } from "@nrs/auth";
+import { PiScrubber, credentialSetupHint } from "@nrs/auth";
 import {
   GitHubClient,
   GitHubApiError,
@@ -35,14 +35,14 @@ function getToken(): string {
   const t = process.env.GITHUB_TOKEN;
   if (!t) {
     throw new Error(
-      "GITHUB_TOKEN is not set. Configure it in ~/.raven/.env or via scripts/setup-credentials.ps1.",
+      "GITHUB_TOKEN is not set. " + credentialSetupHint(),
     );
   }
   return t;
 }
 
 function getApiBase(): string {
-  return normalizeApiBaseUrl(process.env.GITHUB_API_URL ?? "https://api.github.com");
+  return normalizeApiBaseUrl(process.env.GITHUB_API_URL || "https://api.github.com");
 }
 
 function getTimeoutMs(): number {

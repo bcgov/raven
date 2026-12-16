@@ -49,7 +49,7 @@ discoverRouter.get("/:server", async (req, res) => {
     });
     if (isAuthError) {
       logger.error(
-        "AUTH FAILURE — check SERVER_A_PASSWORD in ~/.raven/.env. " +
+        "AUTH FAILURE — check SERVER_A_PASSWORD in the RAVEN credential store. " +
         "Repeated failures may trigger security alerts.",
         { server, user: entry.sshUser },
       );

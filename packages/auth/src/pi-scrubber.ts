@@ -13,14 +13,12 @@
  *   - "false" or "0": scrubbing disabled (pass-through for local-only LLMs)
  *   - anything else, including unset: scrubbing ENABLED (safe default)
  *
- * Set this in `~/.raven/.env` alongside your other credentials:
+ * Store it in the RAVEN credential store alongside your other settings
+ * (setup-credentials script, `--set RAVEN_SCRUB_PI` or `-Set RAVEN_SCRUB_PI`),
+ * or set it as an environment variable.
  *
- * ```env
- * RAVEN_SCRUB_PI=true
- * ```
- *
- * Each MCP server loads `~/.raven/.env` via dotenv at startup, so this
- * single setting controls scrubbing across all servers.
+ * Each MCP server loads the credential store at startup, so this single
+ * setting controls scrubbing across all servers.
  *
  * @example
  * ```ts

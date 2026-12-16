@@ -139,7 +139,7 @@ const email = process.env["ATLASSIAN_EMAIL"];
 const password = process.env["ATLASSIAN_PASSWORD"];
 const baseUrl = process.env["ATLASSIAN_BASE_URL"];
 if (!email || !password || !baseUrl) {
-  console.error("ATLASSIAN_EMAIL, ATLASSIAN_PASSWORD, and ATLASSIAN_BASE_URL must be set in ~/.raven/.env");
+  console.error("ATLASSIAN_EMAIL, ATLASSIAN_PASSWORD, and ATLASSIAN_BASE_URL must be set in the RAVEN credential store");
   await copilotClient.stop();
   process.exit(1);
 }

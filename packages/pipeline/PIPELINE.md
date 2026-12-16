@@ -167,7 +167,7 @@ The CREATE PR step will **not** create a pull request if tests fail. The branch 
 ### Prerequisites
 
 ```bash
-# Environment variables in ~/.raven/.env
+# Settings in the RAVEN credential store (setup-credentials script)
 ATLASSIAN_EMAIL="your.name@gov.bc.ca"
 ATLASSIAN_PASSWORD="your-atlassian-token"
 ATLASSIAN_BASE_URL="https://apps.example.gov.bc.ca"
@@ -257,14 +257,14 @@ node packages/pipeline/dist/test-plan.js --server prod01 --app SOS --component c
 
 | Path | Purpose |
 |------|---------|
-| `~/.raven/.env` | Atlassian credentials |
+| OS credential store (keychain / `~/.raven/.env.dpapi`) | Atlassian credentials |
 | `~/.raven/runs/*.json` | Pipeline run state (for resume) |
 | `~/.raven/repo-map.json` | Cached app/component → Bitbucket project/repo mappings |
 | `~/.raven/repos/<project>/<repo>/` | Cloned repositories |
 
 ### Security Notes
 
-- Credentials are never stored in git — only in `~/.raven/.env`
+- Credentials are never stored in git — only in the OS credential store
 - Clone URLs temporarily embed credentials for auth, then reset to non-auth URLs
 - Git error messages are scrubbed of credentials before logging
 - All AI prompts are PI-scrubbed (names, emails, phones, IDIRs, SINs, tokens) per FOIPPA

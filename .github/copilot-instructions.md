@@ -169,7 +169,7 @@ Jenkins tools are generic primitives across controller/job/build/queue/artifact/
 
 ### IMIS Server Inventory (6 tools — READ-ONLY)
 
-Discovery tools search a local CSV export of the IMIS database (no network needed). Exploration tools SSH into servers (requires VPN + `SERVER_A_PASSWORD` in `~/.raven/.env`).
+Discovery tools search a local CSV export of the IMIS database (no network needed). Exploration tools SSH into servers (requires VPN + `SERVER_A_PASSWORD` in the RAVEN credential store).
 
 - `search_servers` — Search IMIS server inventory. Filter by `type`, `status`, `business_area`, `os`, `zone`. Free-text searches name/FQDN/description/notes/IP.
 - `get_server` — Full details for a specific server — identity, network, OS, hardware, storage, services, agent status, notes.
@@ -336,7 +336,7 @@ Query the Jira Assets (Insight) CMDB for ministry applications, environments, te
 
 ### Azure DevOps / TFS
 
-Azure DevOps Services and on-prem Server / TFS — work items (WIQL), repos, pull requests, YAML/designer pipelines, classic build pipelines, and Server classic release pipelines. Set `ADO_BASE_URL` explicitly to `https://dev.azure.com` for Cloud or the Server HTTPS base URL; set `ADO_DEFAULT_COLLECTION` to the Cloud organization or Server collection. Set `ADO_PAT` in `~/.raven/.env`. Tools except `list_projects` accept a `collection` override; Cloud `list_projects` requires `ADO_DEFAULT_COLLECTION`. Use Server tools for TFS URLs with collection/project paths and `/_build` or `/_release` routes.
+Azure DevOps Services and on-prem Server / TFS — work items (WIQL), repos, pull requests, YAML/designer pipelines, classic build pipelines, and Server classic release pipelines. Set `ADO_BASE_URL` explicitly to `https://dev.azure.com` for Cloud or the Server HTTPS base URL; set `ADO_DEFAULT_COLLECTION` to the Cloud organization or Server collection. Set `ADO_PAT` in the RAVEN credential store. Tools except `list_projects` accept a `collection` override; Cloud `list_projects` requires `ADO_DEFAULT_COLLECTION`. Use Server tools for TFS URLs with collection/project paths and `/_build` or `/_release` routes.
 Classic release definitions on Azure DevOps Services use a separate `vsrm.dev.azure.com` host; `list_release_pipelines` does not switch hosts and is intended for Server.
 
 **Search & read:**

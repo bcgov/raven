@@ -345,15 +345,19 @@ export function copyWorkspacePackages(destination) {
   }
 }
 
-/** Include both platform setup flows and the macOS prompt helper. */
+export const setupScriptNames = [
+  "setup-credentials.ps1",
+  "setup-credentials-mac.mjs",
+  "setup-credentials-mac.lib.mjs",
+  "setup-credentials.lib.mjs",
+  "credential-flow.mjs",
+];
+
+/** Include compatibility entrypoints and their shared implementation. */
 export function copySetupScripts(bundleRoot) {
   const scriptsDir = join(bundleRoot, "scripts");
   mkdirSync(scriptsDir, { recursive: true });
-  for (const name of [
-    "setup-credentials.ps1",
-    "setup-credentials-mac.mjs",
-    "setup-credentials-mac.lib.mjs",
-  ]) {
+  for (const name of setupScriptNames) {
     cpSync(join(repoRoot, "scripts", name), join(scriptsDir, name));
   }
 }

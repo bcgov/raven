@@ -50,6 +50,20 @@ async function callTool(
 // ---------------------------------------------------------------------------
 
 describe("createGitHubServer tool registration", () => {
+  it("uses the default GitHub API after explicitly clearing its optional URL", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) =>
+      new Response(JSON.stringify(String(input).endsWith("/user")
+        ? { login: "synthetic-user" } : { rate: { remaining: 100, limit: 5000, reset: 2000000000 } })));
+    vi.stubGlobal("fetch", fetchMock);
+    const { client, teardown } = await startServer({ GITHUB_TOKEN: "synthetic", GITHUB_API_URL: "" });
+    try {
+      const result = await callTool(client, "github_health");
+      expect(result.isError).not.toBe(true);
+      expect(fetchMock.mock.calls.length).toBeGreaterThan(0);
+      expect(fetchMock.mock.calls.every(([input]) => new URL(String(input)).origin === "https://api.github.com")).toBe(true);
+    } finally { await teardown(); vi.unstubAllGlobals(); }
+  });
+
   it("registers all expected tools", async () => {
     const env = {
       GITHUB_TOKEN: "test-tok",

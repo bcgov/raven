@@ -22,7 +22,7 @@ Sysdig is configured directly as the remote \`sysdig-secure-mcp\` in \`.mcp.json
 
 Both remote integrations send MCP requests to their configured upstream services. Review each provider's OAuth permissions, data handling, and tool surface for FOIPPA and data-residency requirements.`;
 
-export const INTRO = `Servers map 1:1 to the keys in [\`../.mcp.json\`](../.mcp.json). The Atlassian-backed servers (Jira, Confluence, Bitbucket, Assets, Overview, Health, Bug Classifier) share one SiteMinder/Basic-Auth session; Server Monitor, IMIS, Azure DevOps / TFS, Sonar, Jenkins, Artifactory, RFC Buddy, and Jarvis authenticate separately via \`~/.raven/.env\`. Sysdig is a hosted OAuth MCP server and uses no Raven-local credentials.`;
+export const INTRO = `Servers map 1:1 to the keys in [\`../.mcp.json\`](../.mcp.json). The Atlassian-backed servers (Jira, Confluence, Bitbucket, Assets, Overview, Health, Bug Classifier) share one SiteMinder/Basic-Auth session; Server Monitor, IMIS, Azure DevOps / TFS, Sonar, Jenkins, Artifactory, RFC Buddy, and Jarvis authenticate separately via settings in the RAVEN credential store. Sysdig is a hosted OAuth MCP server and uses no Raven-local credentials.`;
 
 /** Ensure the generated rows account for every configured MCP server. */
 export function validateInventoryMcpServers(data, mcp, jarvisKey, remoteIds) {

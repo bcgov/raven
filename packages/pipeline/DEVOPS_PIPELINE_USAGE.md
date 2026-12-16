@@ -3,11 +3,11 @@
 ## Prerequisites
 
 - RAVEN monorepo built: `npm run build` from the project root
-- Atlassian credentials in `~/.raven/.env`:
+- Atlassian credentials in the RAVEN credential store (setup-credentials script):
   - `ATLASSIAN_BASE_URL`
   - `ATLASSIAN_EMAIL`
   - `ATLASSIAN_PASSWORD`
-- Server monitoring credentials: `SERVER_A_PASSWORD` in `~/.raven/.env`
+- Server monitoring credentials: `SERVER_A_PASSWORD` in the RAVEN credential store
 - GitHub Copilot license (the pipeline uses the Copilot SDK for AI calls)
 - `gh` CLI authenticated (`gh auth login`)
 
@@ -74,7 +74,7 @@ raven-pipeline --server <server> --app <APP> --component <component> [options]
 | `--watch-interval <N>` | Seconds between iterations | `300` |
 | `--max-iterations <N>` | Stop after N iterations | unlimited |
 
-**Rate-limit note:** each iteration makes ~50–100 MCP calls (log scan, Jira search, Bitbucket browse, etc.) and each MCP call is throttled by `@nrs/auth`'s per-host token bucket (Atlassian: burst 30 / 10 rps; SSH: burst 5 / 2 rps). The default 300 s interval keeps these well under the cap. Lowering `--watch-interval` aggressively (e.g., below 60 s) may drain the bucket and stall iterations until tokens refill — the pipeline will still work, just more slowly. Tune via `RATE_LIMIT_*` env vars in `~/.raven/.env` if you genuinely need a tighter cadence.
+**Rate-limit note:** each iteration makes ~50–100 MCP calls (log scan, Jira search, Bitbucket browse, etc.) and each MCP call is throttled by `@nrs/auth`'s per-host token bucket (Atlassian: burst 30 / 10 rps; SSH: burst 5 / 2 rps). The default 300 s interval keeps these well under the cap. Lowering `--watch-interval` aggressively (e.g., below 60 s) may drain the bucket and stall iterations until tokens refill — the pipeline will still work, just more slowly. Tune via `RATE_LIMIT_*` settings in the RAVEN credential store if you genuinely need a tighter cadence.
 
 ### Jira Backlog Mode
 
@@ -202,6 +202,7 @@ Notes for unattended runs:
 - The job only succeeds while the machine is awake and on VPN; the wrapper's pre-flight turns off-VPN windows into clean no-ops.
 - The Copilot SDK uses the logged-in `gh` account — if `gh auth status` fails, scheduled runs will too.
 - Scheduled runs execute whatever is built in `dist/` — rebuild after switching branches.
+- On macOS the run reads its credentials from the login keychain, so it works only while you are logged in and the keychain is unlocked. If runs must work without that, pass the settings as `EnvironmentVariables` in the LaunchAgent plist.
 
 ---
 
@@ -224,7 +225,7 @@ In `--dry-run` mode, the pipeline stops after PLAN (step 3). No tickets, branche
 
 | Problem | Solution |
 |---------|----------|
-| `ATLASSIAN_EMAIL ... must be set` | Check `~/.raven/.env` has all three Atlassian variables |
+| `ATLASSIAN_EMAIL ... must be set` | Check the credential store has all three Atlassian variables (setup script, `--verify` or `-Verify`) |
 | `Log file not found` | Verify `--component` matches the actual log file name. Run the `discover_apps` MCP tool, or `ls {logsBase}/{app}/` on the server. |
 | `No errors found` | Logs may be clean. Try `--stop-after 1 --verbose` to see raw scan output. Check date range (7-day lookback). |
 | `Duplicate found` | The error already has an open Jira ticket. Use `--force-new` to create a new ticket anyway. |
@@ -233,7 +234,7 @@ In `--dry-run` mode, the pipeline stops after PLAN (step 3). No tickets, branche
 | `Tests failed` | Fix is applied but tests didn't pass. Branch is preserved for manual review — no PR is created. |
 | `Saved state exists for this app/component` notice | Informational — pipeline is starting fresh (saved state will be overwritten). Pass `--resume` to pick up where the previous run left off, or `--fresh` to silence the notice. To clear state entirely: `rm -f ~/.raven/runs/<APP>-<component>-*.json` |
 | Copilot SDK auth failure | Run `gh auth login` to refresh GitHub CLI authentication |
-| Need to disable PI scrubbing for a pipeline run | Not possible — the pipeline pins `RAVEN_SCRUB_PI=true` unconditionally (FOIPPA). The global variable in `~/.raven/.env` still controls other RAVEN tools. |
+| Need to disable PI scrubbing for a pipeline run | Not possible — the pipeline pins `RAVEN_SCRUB_PI=true` unconditionally (FOIPPA). The stored global setting still controls other RAVEN tools. |
 | Known error skipped / not re-detected | It's in the triage cooldown (`Skipped N error(s) in triage cooldown` in the log). Re-run with `--cooldown-hours 0`, or delete the target's file under `~/.raven/processed-errors/`. |
 
 ---

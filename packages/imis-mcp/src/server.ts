@@ -175,14 +175,14 @@ export function createImisServer(): McpServer {
       instructions: `IMIS (Infrastructure Management Information System) server inventory tools.
 
 Discovery tools search a local CSV export of the IMIS database — no network needed.
-Exploration tools SSH into servers to inspect apps, software, and configs — requires VPN and SERVER_A_PASSWORD in ~/.raven/.env.
+Exploration tools SSH into servers to inspect apps, software, and configs — requires VPN and SERVER_A_PASSWORD in the RAVEN credential store.
 
 Use search_servers to find servers, get_server for full details, then list_server_apps / explore_server / read_server_file to inspect them remotely.
 
 The CSV is loaded from IMIS_CSV_PATH env var or ~/.raven/imis-servers.csv.
 If the CSV is not found, discovery tools will return an error — the user needs to export a fresh CSV from the IMIS client.
 
-If SSH tools return auth errors, the user needs SERVER_A_PASSWORD set in ~/.raven/.env.${WORKAROUND_NOTE}`,
+If SSH tools return auth errors, the user needs SERVER_A_PASSWORD set in the RAVEN credential store.${WORKAROUND_NOTE}`,
     }
   );
 
@@ -285,7 +285,7 @@ If SSH tools return auth errors, the user needs SERVER_A_PASSWORD set in ~/.rave
 
   server.tool(
     "list_server_apps",
-    "List application directories on a remote server. By default checks /apps_ux and /sw_ux. The server must exist in the IMIS inventory. Requires VPN connection and SERVER_A_PASSWORD in ~/.raven/.env.",
+    "List application directories on a remote server. By default checks /apps_ux and /sw_ux. The server must exist in the IMIS inventory. Requires VPN connection and SERVER_A_PASSWORD in the RAVEN credential store.",
     {
       server: z.string().describe("Server name from IMIS inventory (case-insensitive)"),
       paths: z.array(z.string()).optional().describe("Directories to list (default: [\"/apps_ux\", \"/sw_ux\"])"),
@@ -328,7 +328,7 @@ If SSH tools return auth errors, the user needs SERVER_A_PASSWORD set in ~/.rave
     `Run a read-only command on a remote IMIS server. The server must exist in the IMIS inventory.
 Allowed commands: ls, cat, head, tail, grep, zgrep, zcat, find, df, du, ps, stat, file, echo, date, hostname, uptime, free, wc, readlink, basename, vmstat, rpm, mount, sort, uniq, tr, cut, diff, which, jstat, strings, lsof.
 Options that execute or write are rejected even on allowed commands: find -exec/-delete/-fprintf, sort -o, file -C, rpm anything but -q* query flags (no --pipe), uniq with an OUTPUT file, date -s or numeric setting operands, hostname NAME, mount with arguments, and jstat -J JVM forwarding. Use short options on sort, date, uniq and file. For uniq, put options before the single input (or stdin -); -f/-s/-w take numeric values and -- ends options. Date accepts short display options (-u/-R/-I/-d/-f/-r) and a final +FORMAT. Unquoted wildcards are rejected on commands with these argument restrictions because shell expansion can introduce options or extra operands; quote find patterns, for example find /tmp -name '*.log'. Ordinary ls and grep wildcards remain supported.
-Requires VPN connection and SERVER_A_PASSWORD in ~/.raven/.env.`,
+Requires VPN connection and SERVER_A_PASSWORD in the RAVEN credential store.`,
     {
       server: z.string().describe("Server name from IMIS inventory (case-insensitive)"),
       command: z.string().describe("Read-only command to execute (must start with an allowed command)"),
@@ -372,7 +372,7 @@ Requires VPN connection and SERVER_A_PASSWORD in ~/.raven/.env.`,
 
   server.tool(
     "read_server_file",
-    "Read a file from a remote IMIS server. The server must exist in the IMIS inventory. Path must be absolute and contain no traversal (..) or shell metacharacters. Requires VPN connection and SERVER_A_PASSWORD in ~/.raven/.env.",
+    "Read a file from a remote IMIS server. The server must exist in the IMIS inventory. Path must be absolute and contain no traversal (..) or shell metacharacters. Requires VPN connection and SERVER_A_PASSWORD in the RAVEN credential store.",
     {
       server: z.string().describe("Server name from IMIS inventory (case-insensitive)"),
       path: z.string().describe("Absolute file path to read (e.g. /sw_ux/tomcat/conf/server.xml)"),

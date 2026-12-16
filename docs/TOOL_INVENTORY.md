@@ -24,7 +24,7 @@
 | Read-only tools | **~161**, excluding dynamic Sysdig tools |
 | Non-server packages | `auth`, `pipeline`, `server-ui`, `raven-cli` |
 
-Servers map 1:1 to the keys in [`../.mcp.json`](../.mcp.json). The Atlassian-backed servers (Jira, Confluence, Bitbucket, Assets, Overview, Health, Bug Classifier) share one SiteMinder/Basic-Auth session; Server Monitor, IMIS, Azure DevOps / TFS, Sonar, Jenkins, Artifactory, RFC Buddy, and Jarvis authenticate separately via `~/.raven/.env`. Sysdig is a hosted OAuth MCP server and uses no Raven-local credentials.
+Servers map 1:1 to the keys in [`../.mcp.json`](../.mcp.json). The Atlassian-backed servers (Jira, Confluence, Bitbucket, Assets, Overview, Health, Bug Classifier) share one SiteMinder/Basic-Auth session; Server Monitor, IMIS, Azure DevOps / TFS, Sonar, Jenkins, Artifactory, RFC Buddy, and Jarvis authenticate separately via settings in the RAVEN credential store. Sysdig is a hosted OAuth MCP server and uses no Raven-local credentials.
 
 ## Read / write summary
 
@@ -158,7 +158,7 @@ These ship in `packages/` but register no MCP tools:
 
 ## Environment variables
 
-Set in `~/.raven/.env` (`chmod 600`). **Sensitive** values are secrets — never commit or log them. Instead of the plain-text file, credentials can live OS-encrypted: on Windows in `~/.raven/.env.dpapi` (`scripts/setup-credentials.ps1`, DPAPI), on macOS in the login keychain (`scripts/setup-credentials-mac.mjs`, one generic-password item under service `raven`). Both are read before `.env`, which remains a fallback, and explicit environment variables always win.
+Stored OS-encrypted: on Windows in `~/.raven/.env.dpapi` (`scripts/setup-credentials.ps1`, DPAPI), on macOS in the login keychain (`scripts/setup-credentials-mac.mjs`, a generic-password record under service `raven`). The scripts prompt for the common settings; any other one is stored with `--set NAME` (macOS) or `-Set NAME` (Windows). **Sensitive** values are secrets — never commit or log them. Explicit environment variables always win over stored values. A plain-text `~/.raven/.env` is no longer read: import it once with `--import-env` or `-ImportEnv`, then delete it. On Linux, set environment variables.
 
 ### Core (Atlassian servers + global)
 | Variable | Required? | Sensitive | Used by | Purpose |
@@ -171,7 +171,7 @@ Set in `~/.raven/.env` (`chmod 600`). **Sensitive** values are secrets — never
 | `RAVEN_AUTH_AUTOFILL` | optional | no | auth (browser login) | `off` (also `false`, `0`, `no`, `disabled`) stops the login page being filled in; otherwise it is filled in whenever a complete credential pair is configured |
 | `RAVEN_AUTH_DEBUG` | optional | no | auth (browser login) | verbose browser-capture logging, without query strings or credentials; any value except empty, `0`, `false`, `no`, `off` or `disabled` turns it on |
 | `RAVEN_SCRUB_PI` | recommended | no | all | PI scrubbing toggle (FOIPPA) |
-| `RAVEN_KEYCHAIN_SERVICE` | optional | no | all (macOS) | override the keychain service name (testing); must be set in the process environment — the keychain is read before .env |
+| `RAVEN_KEYCHAIN_SERVICE` | optional | no | all (macOS) | override the keychain service name (testing); must be set in the process environment, because it selects which keychain record is read |
 | `JIRA_EPIC_LINK_FIELD` | optional | no | jira | Epic Link custom-field id (default `customfield_10006`) |
 | `JIRA_EPIC_NAME_FIELD` | optional | no | jira | Epic Name custom-field id (default `customfield_10005`) |
 | `JIRA_URL` / `CONFLUENCE_URL` / `BITBUCKET_URL` | optional | no | respective | per-product base-URL override |
@@ -258,7 +258,7 @@ If dedicated Jenkins credentials are omitted, the server falls back to the cache
 | `RATE_LIMIT_*` | optional | no | auth (all upstreams) | token-bucket / circuit-breaker tuning |
 | `RAVEN_FLAG_WORKAROUNDS` | optional | no | all (agents) | append a ⚠️ note when a tool needs a workaround (dev aid) |
 
-> Internal/runtime only (not set by users in `~/.raven/.env`): `NODE_ENV`, `INTEGRATION_TEST`, `PLAYWRIGHT_BROWSERS_PATH`, `SMSESSION` (cookie-auth fallback), `LOG_LEVEL`.
+> Internal/runtime only (not stored by users): `NODE_ENV`, `INTEGRATION_TEST`, `PLAYWRIGHT_BROWSERS_PATH`, `SMSESSION` (cookie-auth fallback), `LOG_LEVEL`.
 > Note: `.env.example` currently omits some of the above (e.g. `JARVIS_TOKEN`, `SONARQUBE_*`); this table is the complete, code-derived set.
 
 ## How this was derived

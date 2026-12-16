@@ -5,10 +5,11 @@
  * Logs API requests, responses, CLI tool executions, and errors.
  * Never logs passwords or sensitive credentials.
  */
-import { createWriteStream, mkdirSync, existsSync, renameSync, statSync, readFileSync } from "node:fs";
+import { createWriteStream, mkdirSync, existsSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import type { Request, Response, NextFunction } from "express";
+import { loadEnvVar } from "@nrs/auth";
 
 const LOG_DIR = join(homedir(), ".raven", "logs");
 const LOG_FILE = join(LOG_DIR, "server-ui.log");
@@ -33,25 +34,23 @@ export function shouldLog(level: Level, threshold: Level): boolean {
   return LEVEL_SEVERITY[level] >= LEVEL_SEVERITY[threshold];
 }
 
-/** Resolve the configured threshold from env (LOG_LEVEL or ~/.raven/.env). */
+/** Resolve the configured threshold from the LOG_LEVEL setting. */
 function resolveThreshold(): Level {
-  const candidate = (
-    process.env["LOG_LEVEL"] ?? readLogLevelFromEnvFile() ?? "INFO"
-  ).toUpperCase();
+  const candidate = (loadEnvVar("LOG_LEVEL") ?? "INFO").toUpperCase();
   return candidate in LEVEL_SEVERITY ? (candidate as Level) : "INFO";
 }
 
-function readLogLevelFromEnvFile(): string | undefined {
-  try {
-    const content = readFileSync(join(homedir(), ".raven", ".env"), "utf-8");
-    const m = content.match(/^LOG_LEVEL=(.+)$/m);
-    return m?.[1]?.trim().replace(/^["']|["']$/g, "");
-  } catch {
-    return undefined;
-  }
+/**
+ * Resolved on first use rather than at import: this module is imported
+ * before the entry point calls loadEnv(), and LOG_LEVEL may come from the
+ * credential store that loadEnv() reads.
+ */
+let threshold: Level | undefined;
+
+function currentThreshold(): Level {
+  return (threshold ??= resolveThreshold());
 }
 
-const threshold: Level = resolveThreshold();
 
 let stream: ReturnType<typeof createWriteStream>;
 let currentSize = 0;
@@ -93,7 +92,7 @@ function formatTimestamp(): string {
  * Errors always reach stderr regardless of file-write filtering.
  */
 export function log(level: Level, message: string, meta?: Record<string, unknown>): void {
-  if (!shouldLog(level, threshold)) {
+  if (!shouldLog(level, currentThreshold())) {
     // Skip writes below threshold — but ERROR always reaches stderr.
     if (level === "ERROR") {
       const entry = meta
