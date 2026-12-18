@@ -317,6 +317,26 @@ Replace the illustrative `octo-org` entries with repositories you actually inten
 
 All GitHub tools refuse to run without `GITHUB_REPOSITORY_ALLOWLIST`; mutating tools additionally require a `confirm: true` argument per call.
 
+OpenShift settings (reads are always available; guarded writes are off by default; the server uses your existing `oc login` kubeconfig — no token goes in `~/.raven/.env`). The OpenShift server refuses to start until `OPENSHIFT_ALLOWED_NAMESPACES` is set:
+
+```env
+# Required for the OpenShift tools: comma-separated projects they may read; requests elsewhere are refused
+# OPENSHIFT_ALLOWED_NAMESPACES=abc123-dev,abc123-test
+# Optional: kubeconfig context to use (default: the current `oc` context)
+# OPENSHIFT_CONTEXT=abc123-dev/api-cluster-example:6443/jdoe
+# Discouraged: accept a kubeconfig that sets insecure-skip-tls-verify
+# OPENSHIFT_ALLOW_INSECURE_TLS=true
+# Optional guarded write toolsets (writes remain disabled unless both values are set)
+# OPENSHIFT_WRITE_ENABLED=false
+# OPENSHIFT_WRITE_TOOLSETS=rollout,scale
+# OPENSHIFT_ALLOWED_CLUSTER_HOSTS=api-cluster.example
+# OPENSHIFT_MAX_REPLICAS=10
+# OPENSHIFT_CONFIRM_TTL_SECONDS=300
+# RAVEN_OPENSHIFT_AUDIT_DIR=~/.raven/audit
+```
+
+Read tools are read-only, and the default runtime remains read-only. Opt-in `rollout` and `scale` toolsets add narrow, audited writes with server-side dry-run, single-use confirmation, digest-only images, namespace and optional cluster-host allow-lists, RBAC preflight, and rollback arguments. They are not registered unless named in `OPENSHIFT_WRITE_TOOLSETS`, and `OPENSHIFT_WRITE_ENABLED` must be exactly `true`. Secrets, ServiceAccounts, RBAC, OAuth and user/identity resources are always blocked from tool access, and credential-like fields are redacted. The cluster's RBAC is the real boundary: use a namespaced least-privilege identity. No universal RAVEN PIA/STRA approval for this OpenShift-to-model flow has been identified. Before setting the namespace allowlist, the workload owner must confirm that its STRA and PIA cover the integration and selected data; see [Privacy and security assessment](packages/openshift-mcp/README.md#privacy-and-security-assessment).
+
 Optional RFC Buddy settings:
 
 ```env
@@ -909,6 +929,7 @@ raven/                           ← RAVEN root (run npm commands here)
     jenkins-mcp/       Jenkins MCP server (jobs, builds, queue, artifacts, promotions, credentials)
     rfcbuddy-mcp/      RFC Buddy MCP server (RFC schedules search and baseline tracking)
     artifactory-mcp/   JFrog Artifactory MCP server (artifacts, build-info, guarded transfers)
+    openshift-mcp/     OpenShift MCP server (projects, pods, logs, events, workloads, image-to-pod mapping — read-only)
     pipeline/          Autonomous DevOps pipeline CLI (GitHub Copilot SDK + MCP tools)
     raven-cli/         CLI interface (coming soon)
     server-ui/         Web UI for server monitoring (see SERVER_MONITOR_UI.md)

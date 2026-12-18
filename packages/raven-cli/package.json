@@ -1,6 +1,6 @@
 {
   "name": "@nrs/raven-cli",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "RAVEN CLI - Unified terminal chat for cross-system code analysis with local LLMs",
   "type": "module",
   "main": "dist/index.js",

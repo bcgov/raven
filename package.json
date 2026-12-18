@@ -1,6 +1,6 @@
 {
   "name": "raven",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "RAVEN - Resource Analytics, Visibility & Enterprise Navigator: Local-first Atlassian analysis suite",
   "private": true,
   "workspaces": [
@@ -24,7 +24,8 @@
     "packages/rfcbuddy-mcp",
     "packages/artifactory-mcp",
     "packages/sharepoint-mcp",
-    "packages/github-mcp"
+    "packages/github-mcp",
+    "packages/openshift-mcp"
   ],
   "scripts": {
     "build": "tsc --build",
