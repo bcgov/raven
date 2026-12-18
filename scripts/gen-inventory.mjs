@@ -55,7 +55,7 @@ const SERVERS = [
   { display: "Artifactory", pkg: "artifactory-mcp", mcpKey: "artifactory", group: "Build and artifact infrastructure", factory: createArtifactoryServer },
   { display: "SharePoint", pkg: "sharepoint-mcp", mcpKey: "sharepoint", group: "Microsoft 365", factory: createSharePointServer },
   { display: "GitHub", pkg: "github-mcp", mcpKey: "github", group: "GitHub platform / security", factory: createGitHubServer },
-  { display: "OpenShift", pkg: "openshift-mcp", mcpKey: "openshift", group: "Container platform", factory: createOpenShiftServer },
+  { display: "OpenShift", pkg: "openshift-mcp", mcpKey: "openshift", group: "Container platform", factory: createOpenShiftServer, note: "Counts show the default read-only tools. Eight guarded write tools register only when `OPENSHIFT_WRITE_ENABLED=true` and `OPENSHIFT_WRITE_TOOLSETS` names `rollout` (`openshift_set_image`, `openshift_tag_image`, `openshift_set_triggers`, `openshift_rollout_pause`, `openshift_rollout_resume`, `openshift_rollout_restart`, `openshift_rollout_undo`) or `scale` (`openshift_scale`)." },
 ];
 
 async function listTools(factory) {

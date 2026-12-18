@@ -22,7 +22,7 @@ The server reuses the kubeconfig written by `oc login` (`~/.kube/config` or `KUB
 
 ## Tools
 
-All tools are annotated `readOnlyHint: true` and issue only HTTP GET requests.
+By default the server is read-only: the tools below are annotated `readOnlyHint: true` and issue only HTTP GET requests.
 
 | Tool | Purpose |
 |------|---------|
@@ -36,7 +36,7 @@ All tools are annotated `readOnlyHint: true` and issue only HTTP GET requests.
 | `openshift_get_resource` | One object of any permitted kind |
 | `openshift_rollout_status` | Wait for one Deployment or DeploymentConfig to become ready, with bounded timeout and recent events |
 
-The following tools are registered only when their toolset is named in `OPENSHIFT_WRITE_TOOLSETS`:
+The following write tools (`readOnlyHint: false`) are registered only when `OPENSHIFT_WRITE_ENABLED=true` and their toolset is named in `OPENSHIFT_WRITE_TOOLSETS`:
 
 | Toolset | Tool | Purpose |
 |---------|------|---------|
@@ -52,7 +52,7 @@ DeploymentConfig remains supported for existing workloads but is deprecated in r
 
 ## Safety controls
 
-- No create, update, patch, delete, exec, port-forward or scale tools exist.
+- With write toolsets disabled (the default), no create, update, patch, delete, exec, port-forward or scale tools are registered. The opt-in `rollout` and `scale` toolsets change only image, trigger, pause, restart, rollback and replica fields on allowed workloads; there are still no create, delete, exec or port-forward tools.
 - Secrets, ServiceAccounts and the RBAC, OAuth, user, authentication and security-context-constraint API groups are always refused before any cluster call.
 - `OPENSHIFT_ALLOWED_NAMESPACES` is required, so every read names an allowed project. Cluster-scoped kinds (Node, Project, …) are refused by `openshift_list_resources` and `openshift_get_resource`, even when an allowed namespace is supplied.
 - `managedFields`, last-applied annotations, PEM private keys, passwords in URLs (`scheme://user:password@host`), the value after a credential-like flag in `command`/`args` (`--password x`, `--api-token=x`), and values of credential-like fields (any `{name, value}` entry such as env, Template parameters, build arguments or Tekton params; labels; ConfigMap `data.password`; Route `spec.tls.key`; annotations; …) are removed from output. Non-secret `key` fields such as tolerations and label-selector keys are kept. Secrets embedded in other objects (for example a Template's `objects`) keep only their name and type.

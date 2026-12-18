@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { OpenShiftWriteAudit } from "../write-audit.js";
+import { auditSafeValue, OpenShiftWriteAudit } from "../write-audit.js";
 
 describe("OpenShift write audit", () => {
   let dir: string | undefined;
@@ -47,5 +47,14 @@ describe("OpenShift write audit", () => {
       actor: { username: "verified-actor" },
       result: "dry-run",
     });
+  });
+
+  it("keeps credential-named keys of a workload parseable", () => {
+    const podSpec = {
+      automountServiceAccountToken: false,
+      volumes: [{ name: "tls", secret: { secretName: "api-tls" } }],
+      containers: [{ name: "app", image: `registry/api@sha256:${"2".repeat(64)}` }],
+    };
+    expect(auditSafeValue({ spec: podSpec })).toEqual({ spec: podSpec });
   });
 });

@@ -1,5 +1,5 @@
-import { PiScrubber, AuditLog } from "@nrs/auth";
-import { redactSecrets, sanitizeObject } from "./sanitize.js";
+import { AuditLog } from "@nrs/auth";
+import { sanitizeObject, scrubStructured, scrubText } from "./sanitize.js";
 import type { KubeObject, OpenShiftActor, OpenShiftClusterContext } from "./openshift-client.js";
 
 export interface OpenShiftWriteAuditRecord {
@@ -73,11 +73,9 @@ export function objectDiff(before: unknown, after: unknown, path = "$"): DiffEnt
   return [{ path, before, after }];
 }
 
-const pi = new PiScrubber();
-
+/** Scrub string values only; scrubbing serialized JSON rewrites keys such as `secret` and breaks parsing. */
 export function auditSafeValue(value: unknown): unknown {
-  const scrubbed = pi.scrubText(JSON.stringify(sanitizeObject(value)));
-  return JSON.parse(scrubbed) as unknown;
+  return scrubStructured(sanitizeObject(value));
 }
 
 export class OpenShiftWriteAudit implements OpenShiftWriteAuditSink {
@@ -97,7 +95,7 @@ export class OpenShiftWriteAudit implements OpenShiftWriteAuditSink {
       rollbackArgs: record.rollbackArgs === undefined
         ? undefined
         : sanitizeObject(record.rollbackArgs),
-      error: record.error === undefined ? undefined : pi.scrubText(redactSecrets(record.error)),
+      error: record.error === undefined ? undefined : scrubText(record.error),
     });
   }
 

@@ -136,6 +136,8 @@ Servers map 1:1 to the keys in [`../.mcp.json`](../.mcp.json). The Atlassian-bac
 #### openshift-mcp — 9 tools (read-only)
 `openshift_list_projects`, `openshift_list_pods`, `openshift_get_pod`, `openshift_find_pods_by_image`, `openshift_list_events`, `openshift_get_pod_logs`, `openshift_list_resources`, `openshift_get_resource`, `openshift_rollout_status`
 
+> Counts show the default read-only tools. Eight guarded write tools register only when `OPENSHIFT_WRITE_ENABLED=true` and `OPENSHIFT_WRITE_TOOLSETS` names `rollout` (`openshift_set_image`, `openshift_tag_image`, `openshift_set_triggers`, `openshift_rollout_pause`, `openshift_rollout_resume`, `openshift_rollout_restart`, `openshift_rollout_undo`) or `scale` (`openshift_scale`).
+
 ### Remote MCP servers (data egress)
 
 #### jarvis-mcp — dynamic remote proxy — **data egress**

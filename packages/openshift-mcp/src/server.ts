@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ApiException } from "@kubernetes/client-node";
-import { PiScrubber } from "@nrs/auth";
 import { loadOpenShiftWriteConfig, type OpenShiftWriteConfig } from "./config.js";
 import {
   KubeOpenShiftReader,
@@ -20,12 +19,10 @@ import {
   isValidResourceName,
   resolveNamespace,
 } from "./policy.js";
-import { podUsesImage, redactSecrets, sanitizeObject, summarizeEvent, summarizePod } from "./sanitize.js";
+import { podUsesImage, sanitizeObject, scrubStructured, scrubText, summarizeEvent, summarizePod } from "./sanitize.js";
 import { OpenShiftWriteAudit, type OpenShiftWriteAuditSink } from "./write-audit.js";
 import { WriteGuard } from "./write-guard.js";
 import { registerWriteTools } from "./write-tools.js";
-
-const pi = new PiScrubber();
 
 const MAX_OUTPUT_CHARS = 100_000;
 const DEFAULT_LIST_LIMIT = 50;
@@ -63,46 +60,6 @@ const limitSchema = (def: number, max: number) =>
 const continueSchema = z.string().max(4096).optional().describe("`continue` token from the previous page.");
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
-
-// Cluster-generated identifiers, keyed by the field that contains them. Scrubbing
-// them corrupts names such as "app-5d6b1bbf5c-x" or 10-digit pod-template hashes
-// that resemble phone numbers. Matching on the parent field keeps user-controlled
-// payloads (ConfigMap data, annotations, …) scrubbed even when keys collide.
-const IDENTIFIER_FIELDS = new Map<string, Set<string>>([
-  ["", new Set(["image"])],
-  ["metadata", new Set(["name", "generateName", "namespace", "uid", "resourceVersion"])],
-  ["ownerReferences", new Set(["kind", "name", "uid"])],
-  ["owners", new Set(["kind", "name"])],
-  ["spec", new Set(["nodeName"])],
-  ["labels", new Set(["pod-template-hash", "controller-revision-hash", "statefulset.kubernetes.io/pod-name"])],
-  ["pods", new Set(["name", "namespace", "node"])],
-  ["matches", new Set(["name", "namespace", "node"])],
-  ["projects", new Set(["name"])],
-  ["events", new Set(["object"])],
-  ...["containers", "initContainers", "ephemeralContainers"].map(
-    (field) => [field, new Set(["name", "image", "imageID"])] as const,
-  ),
-  ...["containerStatuses", "initContainerStatuses", "ephemeralContainerStatuses"].map(
-    (field) => [field, new Set(["name", "image", "imageID", "containerID"])] as const,
-  ),
-]);
-
-function scrubText(text: string): string {
-  return pi.scrubText(redactSecrets(text));
-}
-
-/** Scrub PI from string values only, so keys and JSON structure stay intact. */
-function scrubStructured(value: unknown, parent = "", key?: string): unknown {
-  if (typeof value === "string") {
-    return key !== undefined && IDENTIFIER_FIELDS.get(parent)?.has(key) ? value : scrubText(value);
-  }
-  if (value instanceof Date) return value.toISOString();
-  if (Array.isArray(value)) return value.map((item) => scrubStructured(item, parent, key));
-  if (value && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrubStructured(v, key ?? "", k)]));
-  }
-  return value;
-}
 
 /**
  * Re-request smaller pages until the result fits the output limit, instead of

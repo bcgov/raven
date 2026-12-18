@@ -47,3 +47,44 @@ describe.skipIf(!enabled)("OpenShift guarded-write integration", () => {
     }
   });
 });
+
+describe.skipIf(!namespace)("OpenShift real dry-run integration", () => {
+  it("sends a server-side dry-run merge patch against the named disposable namespace", async () => {
+    const writer = new KubeOpenShiftWriter();
+    const deployments = await writer.list("apps/v1", "Deployment", {
+      namespace: namespace!,
+      limit: 1,
+    });
+    const deploymentConfigs = deployments.items.length === 0
+      ? await writer.list("apps.openshift.io/v1", "DeploymentConfig", {
+          namespace: namespace!,
+          limit: 1,
+        })
+      : { items: [] };
+    const object = deployments.items[0] ?? deploymentConfigs.items[0];
+    if (!object?.metadata?.name || !object.metadata.resourceVersion) {
+      throw new Error(
+        `RAVEN_OPENSHIFT_IT_NAMESPACE='${namespace}' must contain at least one Deployment or DeploymentConfig with resourceVersion for the dry-run patch test.`,
+      );
+    }
+    const kind = object.kind === "DeploymentConfig" ? "DeploymentConfig" : "Deployment";
+    const apiVersion = kind === "DeploymentConfig" ? "apps.openshift.io/v1" : "apps/v1";
+    const result = await writer.patch(
+      apiVersion,
+      kind,
+      object.metadata.name,
+      namespace!,
+      {
+        metadata: {
+          resourceVersion: object.metadata.resourceVersion,
+          annotations: {
+            "raven.openshift.io/integration-dry-run": new Date().toISOString(),
+          },
+        },
+      },
+      true,
+    );
+    expect(result.metadata?.name).toBe(object.metadata.name);
+    expect(result.metadata?.namespace).toBe(namespace);
+  });
+});

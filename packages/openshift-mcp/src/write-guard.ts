@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { ApiException } from "@kubernetes/client-node";
 import {
   assertAllowedClusterHost,
   assertAllowedWriteKind,
@@ -216,16 +217,25 @@ export class WriteGuard {
     }
 
     if (options.dryRun) {
-      let serverAfter: unknown = after;
+      let serverAfter: unknown;
       try {
         const result = await plan.apply(true);
         serverAfter = normalizedObjectState(result);
       } catch (error) {
-        await this.audit.append({
-          ...base,
-          result: "dry-run-failed",
-          error: error instanceof Error ? error.message : String(error),
-        });
+        try {
+          await this.audit.append({
+            ...base,
+            result: "dry-run-failed",
+            error: error instanceof Error ? error.message : String(error),
+          });
+        } catch {
+          if (!(error instanceof ApiException) || error.code !== 401) {
+            throw new Error(
+              `${error instanceof Error ? error.message : String(error)} ` +
+                "The dry-run failure audit also failed.",
+            );
+          }
+        }
         throw error;
       }
       const token = `raven-confirm-${randomUUID()}`;
@@ -308,6 +318,7 @@ export class WriteGuard {
           error: error instanceof Error ? error.message : String(error),
         });
       } catch {
+        if (error instanceof ApiException && error.code === 401) throw error;
         // The primary API failure is returned; the audit failure is included explicitly.
         throw new Error(
           `${error instanceof Error ? error.message : String(error)} ` +
@@ -323,6 +334,20 @@ export class WriteGuard {
         actualAfter = normalizedObjectState(await plan.readAfter());
       } catch (error) {
         readbackError = error instanceof Error ? error.message : String(error);
+        if (error instanceof ApiException && error.code === 401) {
+          try {
+            await this.audit.append({
+              ...base,
+              after,
+              diff,
+              result: "success-readback-unauthorized",
+              error: readbackError,
+            });
+          } catch {
+            // An audit failure must not hide the expired login.
+          }
+          throw error;
+        }
         actualAfter = after;
       }
     }

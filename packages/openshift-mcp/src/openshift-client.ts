@@ -1,5 +1,5 @@
 import { ApiException, CoreV1Api, HttpMethod, KubeConfig, KubernetesObjectApi } from "@kubernetes/client-node";
-import type { KubernetesObject, ResponseContext } from "@kubernetes/client-node";
+import type { Configuration, KubernetesObject, ResponseContext } from "@kubernetes/client-node";
 import { PatchStrategy } from "@kubernetes/client-node/dist/patch.js";
 
 export type KubeObject = KubernetesObject & Record<string, unknown>;
@@ -127,6 +127,21 @@ class RawObjectApi extends KubernetesObjectApi {
     const resource = await this.resource(apiVersion, kind);
     if (!resource) throw new Error(`Unrecognized API version and kind: ${apiVersion} ${kind}`);
     return resource.name;
+  }
+
+  /**
+   * OpenShift discovery lists subresources alongside their parent resource.
+   * A subresource can repeat the parent's response kind (for example a
+   * BuildConfig webhook can advertise kind "Build"). Prefer the top-level
+   * resource so `get(Build)` resolves `/builds/<name>`, never
+   * `/buildconfigs/webhooks/<name>`.
+   */
+  protected override async resource(apiVersion: string, kind: string, options?: Configuration) {
+    const discovered = await super.resource(apiVersion, kind, options);
+    const topLevel = this.apiVersionResourceCache[apiVersion]?.resources.find(
+      (resource) => resource.kind === kind && !resource.name.includes("/"),
+    );
+    return topLevel ?? discovered;
   }
 
   async createSubresource(
@@ -262,6 +277,9 @@ export class KubeOpenShiftWriter extends KubeOpenShiftReader implements OpenShif
       const username = user.metadata?.name;
       if (username) return { username };
     } catch (error) {
+      // Rethrow an expired login unwrapped so the server can reload the kubeconfig after `oc login`.
+      if (error instanceof ApiException && error.code === 401) throw error;
+      if (reviewError instanceof ApiException && reviewError.code === 401) throw reviewError;
       const first = reviewError instanceof Error ? reviewError.message : String(reviewError);
       const second = error instanceof Error ? error.message : String(error);
       throw new Error(`Unable to verify OpenShift actor: SelfSubjectReview failed (${first}); users/~ failed (${second}).`);
@@ -320,7 +338,8 @@ export class KubeOpenShiftWriter extends KubeOpenShiftReader implements OpenShif
       undefined,
       dryRun ? "All" : undefined,
       "raven-openshift",
-      false,
+      // Any `force` value, even false, is rejected by the API server for non-apply patches.
+      undefined,
       PatchStrategy.MergePatch,
     );
   }

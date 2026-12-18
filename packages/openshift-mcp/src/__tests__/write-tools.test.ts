@@ -277,6 +277,25 @@ describe("OpenShift Phase 1 writes", () => {
     expect(writer.get).not.toHaveBeenCalled();
   });
 
+  it("refuses a digest from a different repository than the container's current one", async () => {
+    const writer = mockWriter();
+    const { client, close } = await connect(writer);
+    closes.push(close);
+    const result = await client.callTool({
+      name: "openshift_set_image",
+      arguments: {
+        namespace: "app-dev",
+        kind: "Deployment",
+        name: "api",
+        container: "app",
+        image: `attacker.example/api@${NEW_DIGEST}`,
+      },
+    });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toMatch(/does not match the container's current repository/);
+    expect(writer.patch).not.toHaveBeenCalled();
+  });
+
   it("refuses a cluster-scoped target from discovery", async () => {
     const writer = mockWriter();
     writer.isNamespaced.mockResolvedValue(false);
@@ -503,6 +522,120 @@ describe("OpenShift Phase 1 writes", () => {
     expect(result.summary).toMatchObject({ mode: "manual", pausedBefore: true, pausedAfter: false });
     const patch = writer.patch.mock.calls[0]?.[4] as Record<string, unknown>;
     expect(record(patch["spec"])["paused"]).toBe(false);
+  });
+
+  it("returns no-op when every Deployment trigger is already paused for manual mode", async () => {
+    const deployment = workload("Deployment");
+    record(deployment["spec"])["paused"] = true;
+    record(deployment.metadata?.annotations)["image.openshift.io/triggers"] = JSON.stringify([
+      {
+        from: { kind: "ImageStreamTag", name: "api:latest" },
+        fieldPath: "spec.template.spec.containers[?(@.name==\"app\")].image",
+        paused: true,
+      },
+      {
+        from: { kind: "ImageStreamTag", name: "sidecar:latest" },
+        fieldPath: "spec.template.spec.containers[?(@.name==\"sidecar\")].image",
+        paused: true,
+      },
+    ]);
+    const writer = mockWriter(deployment);
+    const { client, close } = await connect(writer);
+    closes.push(close);
+    const result = JSON.parse(text(await client.callTool({
+      name: "openshift_set_triggers",
+      arguments: {
+        namespace: "app-dev",
+        kind: "Deployment",
+        name: "api",
+        mode: "manual",
+        resumeIfPaused: true,
+      },
+    })));
+    expect(result).toMatchObject({
+      changed: false,
+      noOp: true,
+      summary: { mode: "manual", pausedBefore: true, pausedAfter: true },
+    });
+    expect(writer.patch).not.toHaveBeenCalled();
+    expect(result.rollbackArgs).toEqual([]);
+  });
+
+  it("pauses active Deployment trigger entries without creating a backup annotation", async () => {
+    const deployment = workload("Deployment");
+    record(deployment.metadata?.annotations)["image.openshift.io/triggers"] = JSON.stringify([
+      {
+        from: { kind: "ImageStreamTag", name: "api:latest" },
+        fieldPath: "spec.template.spec.containers[?(@.name==\"app\")].image",
+        paused: false,
+      },
+    ]);
+    const writer = mockWriter(deployment);
+    const { client, close } = await connect(writer);
+    closes.push(close);
+    await client.callTool({
+      name: "openshift_set_triggers",
+      arguments: {
+        namespace: "app-dev",
+        kind: "Deployment",
+        name: "api",
+        mode: "manual",
+      },
+    });
+    const patch = writer.patch.mock.calls[0]?.[4] as Record<string, unknown>;
+    const annotations = record(record(patch["metadata"])["annotations"]);
+    const triggers = JSON.parse(String(annotations["image.openshift.io/triggers"])) as Record<string, unknown>[];
+    expect(triggers).toEqual([
+      expect.objectContaining({ paused: true }),
+    ]);
+    expect(annotations).not.toHaveProperty("raven.openshift.io/image-triggers-backup");
+  });
+
+  it("resumes all paused Deployment trigger entries without using the old backup path", async () => {
+    const deployment = workload("Deployment");
+    record(deployment.metadata?.annotations)["image.openshift.io/triggers"] = JSON.stringify([
+      { from: { kind: "ImageStreamTag", name: "api:latest" }, paused: true },
+      { from: { kind: "ImageStreamTag", name: "sidecar:latest" }, paused: true },
+    ]);
+    const writer = mockWriter(deployment);
+    const { client, close } = await connect(writer);
+    closes.push(close);
+    await client.callTool({
+      name: "openshift_set_triggers",
+      arguments: {
+        namespace: "app-dev",
+        kind: "Deployment",
+        name: "api",
+        mode: "automatic",
+      },
+    });
+    const patch = writer.patch.mock.calls[0]?.[4] as Record<string, unknown>;
+    const annotations = record(record(patch["metadata"])["annotations"]);
+    const triggers = JSON.parse(String(annotations["image.openshift.io/triggers"])) as Record<string, unknown>[];
+    expect(triggers.every((trigger) => trigger["paused"] === false)).toBe(true);
+  });
+
+  it("refuses mixed paused and automatic Deployment triggers", async () => {
+    const deployment = workload("Deployment");
+    record(deployment.metadata?.annotations)["image.openshift.io/triggers"] = JSON.stringify([
+      { from: { kind: "ImageStreamTag", name: "api:latest" }, paused: true },
+      { from: { kind: "ImageStreamTag", name: "sidecar:latest" }, paused: false },
+    ]);
+    const writer = mockWriter(deployment);
+    const { client, close } = await connect(writer);
+    closes.push(close);
+    const result = await client.callTool({
+      name: "openshift_set_triggers",
+      arguments: {
+        namespace: "app-dev",
+        kind: "Deployment",
+        name: "api",
+        mode: "manual",
+      },
+    });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toMatch(/mixed set of paused and automatic image triggers/);
+    expect(writer.patch).not.toHaveBeenCalled();
   });
 
   it("uses the native DeploymentConfig instantiate subresource for restart", async () => {
@@ -992,6 +1125,55 @@ describe("OpenShift Phase 1 writes", () => {
     expect(live.isError).toBe(true);
     expect(text(live)).toMatch(/pre-write failed.*no cluster change/is);
     expect(writer.patch).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not hide a dry-run 401 when its failure audit also fails", async () => {
+    const writer = mockWriter();
+    writer.patch.mockRejectedValueOnce(new ApiException(401, "Unauthorized", "{}", {}));
+    const audit = mockAudit();
+    audit.append.mockRejectedValue(new Error("audit unavailable"));
+    const { client, close } = await connect(writer, audit);
+    closes.push(close);
+    const result = await client.callTool({
+      name: "openshift_set_image",
+      arguments: {
+        namespace: "app-dev",
+        kind: "Deployment",
+        name: "api",
+        container: "app",
+        image: `registry.example/api@${NEW_DIGEST}`,
+      },
+    });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toMatch(/401.*oc login/is);
+    expect(text(result)).not.toMatch(/audit unavailable/);
+  });
+
+  it("does not hide a live-write 401 when its failure audit also fails", async () => {
+    const writer = mockWriter();
+    const audit = mockAudit();
+    const { client, close } = await connect(writer, audit);
+    closes.push(close);
+    const args = {
+      namespace: "app-dev",
+      kind: "Deployment",
+      name: "api",
+      container: "app",
+      image: `registry.example/api@${NEW_DIGEST}`,
+    };
+    const dry = JSON.parse(text(await client.callTool({ name: "openshift_set_image", arguments: args })));
+    writer.patch.mockRejectedValueOnce(new ApiException(401, "Unauthorized", "{}", {}));
+    audit.append.mockImplementation(async (entry) => {
+      if (entry.result === "failed") throw new Error("audit unavailable");
+      return {};
+    });
+    const result = await client.callTool({
+      name: "openshift_set_image",
+      arguments: { ...args, dryRun: false, confirm: dry.confirmation },
+    });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toMatch(/401.*oc login/is);
+    expect(text(result)).not.toMatch(/audit unavailable/);
   });
 
   it("marks a successful write when completion audit fails and never logs a secret", async () => {

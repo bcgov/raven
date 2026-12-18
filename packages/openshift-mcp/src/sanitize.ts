@@ -1,3 +1,4 @@
+import { PiScrubber } from "@nrs/auth";
 import type { KubeObject } from "./openshift-client.js";
 
 const SENSITIVE_ENV_NAME = /pass|secret|token|key|credential|auth|private|cert|dsn|conn/i;
@@ -174,4 +175,46 @@ export function summarizeEvent(event: KubeObject) {
     count: event["count"],
     last: last instanceof Date ? last.toISOString() : (last as string | undefined),
   };
+}
+
+const pi = new PiScrubber();
+
+// Cluster-generated identifiers, keyed by the field that contains them. Scrubbing
+// them corrupts names such as "app-5d6b1bbf5c-x" or 10-digit pod-template hashes
+// that resemble phone numbers. Matching on the parent field keeps user-controlled
+// payloads (ConfigMap data, annotations, …) scrubbed even when keys collide.
+const IDENTIFIER_FIELDS = new Map<string, Set<string>>([
+  ["", new Set(["image"])],
+  ["metadata", new Set(["name", "generateName", "namespace", "uid", "resourceVersion"])],
+  ["ownerReferences", new Set(["kind", "name", "uid"])],
+  ["owners", new Set(["kind", "name"])],
+  ["spec", new Set(["nodeName"])],
+  ["labels", new Set(["pod-template-hash", "controller-revision-hash", "statefulset.kubernetes.io/pod-name"])],
+  ["pods", new Set(["name", "namespace", "node"])],
+  ["matches", new Set(["name", "namespace", "node"])],
+  ["projects", new Set(["name"])],
+  ["events", new Set(["object"])],
+  ...["containers", "initContainers", "ephemeralContainers"].map(
+    (field) => [field, new Set(["name", "image", "imageID"])] as const,
+  ),
+  ...["containerStatuses", "initContainerStatuses", "ephemeralContainerStatuses"].map(
+    (field) => [field, new Set(["name", "image", "imageID", "containerID"])] as const,
+  ),
+]);
+
+export function scrubText(text: string): string {
+  return pi.scrubText(redactSecrets(text));
+}
+
+/** Scrub PI from string values only, so keys and JSON structure stay intact. */
+export function scrubStructured(value: unknown, parent = "", key?: string): unknown {
+  if (typeof value === "string") {
+    return key !== undefined && IDENTIFIER_FIELDS.get(parent)?.has(key) ? value : scrubText(value);
+  }
+  if (value instanceof Date) return value.toISOString();
+  if (Array.isArray(value)) return value.map((item) => scrubStructured(item, parent, key));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrubStructured(v, key ?? "", k)]));
+  }
+  return value;
 }

@@ -40,7 +40,7 @@ const digestSchema = z.string().refine(
       return false;
     }
   },
-  "must be sha256:<64 lowercase hex> or repository@sha256:<64 lowercase hex>",
+  "must be sha256:<64 lowercase hex> or <current repository>@sha256:<64 lowercase hex>",
 );
 const dryRunSchema = z.boolean().default(true).describe("Server-side dry run by default; true never changes the cluster");
 const confirmSchema = z.string().optional().describe("Single-use confirmation token returned by the matching dry run");
@@ -462,6 +462,20 @@ function parseTriggerAnnotation(raw: unknown): unknown[] | undefined {
   }
 }
 
+function deploymentTriggerMode(
+  active: unknown[],
+  hasBackup: boolean,
+): "manual" | "automatic" {
+  if (!active.length) return hasBackup ? "manual" : "manual";
+  const pausedStates = new Set(active.map((entry) => record(entry)["paused"] === true ? "manual" : "automatic"));
+  if (pausedStates.size > 1) {
+    throw new Error(
+      "Deployment has a mixed set of paused and automatic image triggers; restore a uniform state before changing triggers.",
+    );
+  }
+  return pausedStates.has("manual") ? "manual" : "automatic";
+}
+
 function setTriggersPlan(args: {
   config: OpenShiftWriteConfig;
   writer: OpenShiftWriter;
@@ -482,6 +496,7 @@ function setTriggersPlan(args: {
     const spec = record(predicted["spec"]);
     const beforePaused = spec["paused"] === true;
     let previousMode: "manual" | "automatic";
+    let alreadyManualDeploymentTriggers = false;
     if (kind === "DeploymentConfig") {
       const triggers = (spec["triggers"] as Record<string, unknown>[] | undefined) ?? [];
       const imageTriggers = triggers.filter((trigger) => trigger["type"] === "ImageChange");
@@ -503,12 +518,21 @@ function setTriggersPlan(args: {
       const metadata = record(predicted.metadata);
       const annotations = record(metadata["annotations"]);
       const active = parseTriggerAnnotation(annotations["image.openshift.io/triggers"]) ?? [];
-      previousMode = active.length ? "automatic" : "manual";
-      if (args.mode === "manual" && active.length) {
-        annotations["raven.openshift.io/image-triggers-backup"] = JSON.stringify(active);
-        delete annotations["image.openshift.io/triggers"];
+      const backup = annotations["raven.openshift.io/image-triggers-backup"];
+      previousMode = deploymentTriggerMode(active, backup !== undefined);
+      alreadyManualDeploymentTriggers =
+        args.mode === "manual" &&
+        active.length > 0 &&
+        previousMode === "manual";
+      if (args.mode === "manual" && active.length && previousMode === "automatic") {
+        annotations["image.openshift.io/triggers"] = JSON.stringify(
+          active.map((entry) => ({ ...record(entry), paused: true })),
+        );
+      } else if (args.mode === "automatic" && active.length && previousMode === "manual") {
+        annotations["image.openshift.io/triggers"] = JSON.stringify(
+          active.map((entry) => ({ ...record(entry), paused: false })),
+        );
       } else if (args.mode === "automatic" && !active.length) {
-        const backup = annotations["raven.openshift.io/image-triggers-backup"];
         const restored = parseTriggerAnnotation(backup);
         if (!restored?.length) {
           throw new Error(
@@ -516,19 +540,32 @@ function setTriggersPlan(args: {
               "Use the original OpenShift trigger configuration explicitly.",
           );
         }
-        annotations["image.openshift.io/triggers"] = JSON.stringify(restored);
+        annotations["image.openshift.io/triggers"] = JSON.stringify(
+          restored.map((entry) => ({ ...record(entry), paused: false })),
+        );
         delete annotations["raven.openshift.io/image-triggers-backup"];
       }
       metadata["annotations"] = annotations;
     }
-    if (args.resumeIfPaused && beforePaused) spec["paused"] = false;
+    if (args.resumeIfPaused && beforePaused && !alreadyManualDeploymentTriggers) spec["paused"] = false;
     const afterPaused = spec["paused"] === true;
     const patch = workloadPatch(before, {
       spec: args.kind === "DeploymentConfig"
         ? { triggers: spec["triggers"], paused: spec["paused"] }
         : { paused: spec["paused"] },
       ...(args.kind === "Deployment"
-        ? { metadata: { resourceVersion: before.metadata?.resourceVersion, annotations: record(predicted.metadata?.annotations) } }
+        ? {
+            metadata: {
+              resourceVersion: before.metadata?.resourceVersion,
+              annotations: {
+                ...record(predicted.metadata?.annotations),
+                ...(record(before.metadata?.annotations)["raven.openshift.io/image-triggers-backup"] !== undefined &&
+                record(predicted.metadata?.annotations)["raven.openshift.io/image-triggers-backup"] === undefined
+                  ? { "raven.openshift.io/image-triggers-backup": null }
+                  : {}),
+              },
+            },
+          }
         : {}),
     });
     const rollback: RollbackStep[] = previousMode === args.mode
@@ -544,7 +581,7 @@ function setTriggersPlan(args: {
             dryRun: true,
           },
         }];
-    if (beforePaused) {
+    if (beforePaused && beforePaused !== afterPaused) {
       rollback.push({
         name: "openshift_rollout_pause",
         arguments: { namespace: args.namespace, kind: args.kind, name: args.name, dryRun: true },
@@ -1061,7 +1098,7 @@ async function rolloutStatus(
 }
 
 export function registerWriteTools(options: RegisterWriteToolsOptions): void {
-  const { server, config, guard, reader, writer, run } = options;
+  const { server, config, guard, reader, run } = options;
   server.tool(
     "openshift_rollout_status",
     "Wait for a Deployment or DeploymentConfig rollout to become ready within a bounded timeout.",
@@ -1217,7 +1254,7 @@ export function registerWriteTools(options: RegisterWriteToolsOptions): void {
 }
 
 function registerScaleTool(options: RegisterWriteToolsOptions): void {
-  const { server, config, guard, writer, run } = options;
+  const { server, config, guard, run } = options;
   if (!config.toolsets.has("scale")) return;
   server.tool(
     "openshift_scale",

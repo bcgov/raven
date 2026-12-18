@@ -57,14 +57,26 @@ export function parseImageDigest(value: string): string {
   return digest;
 }
 
+/**
+ * Pin the container's current repository to a digest. A repository in `image`
+ * must match the current one, so a write cannot switch to another registry.
+ */
 export function imageAtDigest(currentImage: string, image: string): string {
   const digest = parseImageDigest(image);
-  if (REPOSITORY_DIGEST.test(image)) return image;
   const at = currentImage.indexOf("@");
   const tag = currentImage.lastIndexOf(":");
   const slash = currentImage.lastIndexOf("/");
   const repository = at >= 0 ? currentImage.slice(0, at) : tag > slash ? currentImage.slice(0, tag) : currentImage;
-  if (!repository) throw new Error(`Cannot infer a repository from current image '${currentImage}'. Pass repository@${digest}.`);
+  if (!repository) throw new Error(`Cannot infer a repository from current image '${currentImage}'.`);
+  if (REPOSITORY_DIGEST.test(image)) {
+    const requested = image.slice(0, image.lastIndexOf("@"));
+    if (requested !== repository) {
+      throw new Error(
+        `Image repository '${requested}' does not match the container's current repository '${repository}'. ` +
+          "Only a new digest of the current repository can be deployed.",
+      );
+    }
+  }
   return `${repository}@${digest}`;
 }
 

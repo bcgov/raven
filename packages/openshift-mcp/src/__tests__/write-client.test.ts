@@ -1,4 +1,4 @@
-import { KubeConfig } from "@kubernetes/client-node";
+import { ApiException, KubeConfig } from "@kubernetes/client-node";
 import { afterEach, describe, expect, it } from "vitest";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -115,6 +115,56 @@ describe("KubeOpenShiftWriter", () => {
     expect(started.requests.some((request) => request.url.endsWith("/users/~"))).toBe(true);
   });
 
+  it("rethrows an expired-login 401 from actor lookup unwrapped", async () => {
+    server = createServer((_req, res) => {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ kind: "Status", code: 401, message: "Unauthorized" }));
+    });
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+    const kc = new KubeConfig();
+    kc.loadFromOptions({
+      clusters: [{ name: "c", server: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, skipTLSVerify: true }],
+      users: [{ name: "u", token: "expired" }],
+      contexts: [{ name: "ctx", cluster: "c", user: "u" }],
+      currentContext: "ctx",
+    });
+    const error = await new KubeOpenShiftWriter(kc).actor().catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(ApiException);
+    expect(error).toMatchObject({ code: 401 });
+  });
+
+  it("preserves a SelfSubjectReview 401 when the OpenShift users fallback fails differently", async () => {
+    server = createServer((req, res) => {
+      if (req.method === "GET" && (req.url ?? "").split("?")[0] === "/apis/authentication.k8s.io/v1") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          kind: "APIResourceList",
+          groupVersion: "authentication.k8s.io/v1",
+          resources: [{ name: "selfsubjectreviews", kind: "SelfSubjectReview", namespaced: false, verbs: ["create"] }],
+        }));
+        return;
+      }
+      if (req.method === "POST" && (req.url ?? "").split("?")[0]?.endsWith("/selfsubjectreviews")) {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ kind: "Status", code: 401, message: "Unauthorized" }));
+        return;
+      }
+      res.writeHead(403, { "content-type": "application/json" });
+      res.end(JSON.stringify({ kind: "Status", code: 403, message: "Forbidden" }));
+    });
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+    const kc = new KubeConfig();
+    kc.loadFromOptions({
+      clusters: [{ name: "c", server: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, skipTLSVerify: true }],
+      users: [{ name: "u", token: "expired" }],
+      contexts: [{ name: "ctx", cluster: "c", user: "u" }],
+      currentContext: "ctx",
+    });
+    const error = await new KubeOpenShiftWriter(kc).actor().catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(ApiException);
+    expect(error).toMatchObject({ code: 401 });
+  });
+
   it("performs SSAR and sends patch/create writes through native API requests", async () => {
     const started = await startApi();
     server = started.server;
@@ -175,5 +225,7 @@ describe("KubeOpenShiftWriter", () => {
         url: expect.stringContaining("/deploymentconfigs/api/instantiate?dryRun=All"),
       }),
     ]));
+    const patchRequest = started.requests.find((request) => request.method === "PATCH");
+    expect(patchRequest?.url).not.toMatch(/[?&]force=/);
   });
 });
