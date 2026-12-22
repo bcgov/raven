@@ -196,7 +196,7 @@ packages/
   rfcbuddy-mcp/         # RFC Buddy (RFC search)
   artifactory-mcp/      # JFrog Artifactory artifacts, build-info, and guarded transfers
   github-mcp/           # GitHub GHAS security (SARIF, alerts), issues, PRs; allow-list gated
-  openshift-mcp/        # OpenShift projects, pods, logs, events, workloads (read-only; RBAC + namespace allowlist)
+  openshift-mcp/        # OpenShift projects, pods, logs, events, workloads (read-only by default; opt-in guarded rollout/scale writes; RBAC + namespace allowlist)
 ```
 
 Raven-owned MCP servers (apart from the Jarvis proxy's dynamic tool registration) follow this local stdio pattern; hosted Sysdig is not a Raven package:
@@ -250,7 +250,7 @@ RAVEN excludes broad administrative and arbitrary-execution capabilities. The re
 | Send data to arbitrary external URLs | **No** | Tools call only fixed, configured endpoints (§11.3), never URLs the AI chooses. (`jarvis-mcp` proxies to one such endpoint — the Jarvis API — not an arbitrary-URL capability.) |
 | Execute arbitrary commands | **No** | No `exec` or `eval` tool exists. Server monitoring validates commands against an allowlist. |
 | Access arbitrary local files | **No** | Artifactory uploads and downloads are confined to mode-restricted configured directories; paths cannot escape those roots. |
-| Modify server configurations | **No** | Server monitor tools are strictly read-only. OpenShift tools issue only HTTP GETs; there is no exec, scale, apply or delete tool. |
+| Modify server configurations | **No by default** (OpenShift opt-in writes only) | Server monitor tools are strictly read-only. OpenShift tools are read-only by default and have no exec, apply or delete tool. The opt-in `rollout` and `scale` toolsets can change allow-listed workloads (image, triggers, pause/resume, restart, undo, replicas) only after a dry run and a single-use confirmation, and every change is audited. |
 | Create user accounts | **No** | No user management tools exist. |
 | Change permissions | **No** | No IAM or permission tools exist. |
 | Access other systems | **No, except configured services** | Tools connect only to configured endpoints: Jira, Confluence, Bitbucket, Jira Assets, Jenkins, application servers, and — when configured — Azure DevOps, SonarQube, Artifactory, RFC Buddy, the OpenShift API server from the user's kubeconfig, and the Jarvis proxy. The MCP client connects directly to hosted Sysdig Secure (§11.3). |
@@ -629,7 +629,7 @@ RAVEN does not expose arbitrary HTTP or filesystem access. Raven-owned servers t
 - BC Gov Jira / Confluence / Bitbucket Data Center (internal HTTPS)
 - BC Gov Jira Assets / Insight CMDB (internal HTTPS)
 - BC Gov application servers (internal SSH via VPN)
-- BC Gov OpenShift namespaces through `openshift-mcp` (internal cluster APIs). The server is opt-in: it refuses to start without `OPENSHIFT_ALLOWED_NAMESPACES`, and only the listed namespaces are readable. Pod logs, events and permitted resource bodies can contain application data and are sent to the model after credential and PI-pattern scrubbing. No universal RAVEN PIA/STRA approval for this integration has been identified; the application or workload owner must confirm that its STRA and PIA cover the selected data and information flow before enabling it.
+- BC Gov OpenShift namespaces through `openshift-mcp` (internal cluster APIs). The default runtime is read-only and refuses to start without `OPENSHIFT_ALLOWED_NAMESPACES`. Narrow rollout and scale writes are separately opt-in through `OPENSHIFT_WRITE_ENABLED=true` and `OPENSHIFT_WRITE_TOOLSETS`; they add exact namespace/host allow-lists, verified actor and RBAC checks, server-side dry-run, in-memory single-use confirmation, optimistic locking, and local audit. Pod logs, events and permitted resource bodies can contain application data and are sent to the model after credential and PI-pattern scrubbing. No universal RAVEN PIA/STRA approval for this integration has been identified; the application or workload owner must confirm that its STRA and PIA cover the selected data and information flow before enabling it.
 - Jenkins (`JENKINS_URL` / `JENKINS_BASE_URL`), Azure DevOps Services or Server (explicit `ADO_BASE_URL`; `ADO_DEFAULT_COLLECTION` selects the Cloud organization or Server collection), SonarQube Cloud or Server (explicit `SONARQUBE_URL`), JFrog Artifactory (`ARTIFACTORY_URL`), and RFC Buddy (`RFCBUDDY_URL`), when configured
 - HTTPS object-storage hosts explicitly allowlisted for Artifactory direct downloads (`RAVEN_ARTIFACTORY_DOWNLOAD_REDIRECT_HOSTS`); these receive no Raven credentials
 - **The Jarvis application-inventory API** (`JARVIS_BASE_URL`, required when `JARVIS_TOKEN` is set; no default endpoint). `jarvis-mcp` is a dynamic proxy: any Jarvis tool call is forwarded to the configured endpoint with a Personal Access Token. Unlike the other servers, which implement a fixed set of tools locally against the systems above, `jarvis-mcp` forwards opaque MCP requests to a remote MCP endpoint — its tool surface is defined remotely. That makes it the most relevant server to the "local-only" framing and to FOIPPA / data-residency review. The destination is fixed by configuration, not chosen by the AI.

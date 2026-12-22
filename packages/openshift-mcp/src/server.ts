@@ -1,8 +1,14 @@
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ApiException } from "@kubernetes/client-node";
-import { PiScrubber } from "@nrs/auth";
-import { KubeOpenShiftReader, type KubeObject, type OpenShiftReader } from "./openshift-client.js";
+import { loadOpenShiftWriteConfig, type OpenShiftWriteConfig } from "./config.js";
+import {
+  KubeOpenShiftReader,
+  KubeOpenShiftWriter,
+  type KubeObject,
+  type OpenShiftReader,
+  type OpenShiftWriter,
+} from "./openshift-client.js";
 import {
   allowedNamespaces,
   assertAllowedKind,
@@ -13,9 +19,10 @@ import {
   isValidResourceName,
   resolveNamespace,
 } from "./policy.js";
-import { podUsesImage, redactSecrets, sanitizeObject, summarizeEvent, summarizePod } from "./sanitize.js";
-
-const pi = new PiScrubber();
+import { podUsesImage, sanitizeObject, scrubStructured, scrubText, summarizeEvent, summarizePod } from "./sanitize.js";
+import { OpenShiftWriteAudit, type OpenShiftWriteAuditSink } from "./write-audit.js";
+import { WriteGuard } from "./write-guard.js";
+import { registerWriteTools } from "./write-tools.js";
 
 const MAX_OUTPUT_CHARS = 100_000;
 const DEFAULT_LIST_LIMIT = 50;
@@ -53,46 +60,6 @@ const limitSchema = (def: number, max: number) =>
 const continueSchema = z.string().max(4096).optional().describe("`continue` token from the previous page.");
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
-
-// Cluster-generated identifiers, keyed by the field that contains them. Scrubbing
-// them corrupts names such as "app-5d6b1bbf5c-x" or 10-digit pod-template hashes
-// that resemble phone numbers. Matching on the parent field keeps user-controlled
-// payloads (ConfigMap data, annotations, …) scrubbed even when keys collide.
-const IDENTIFIER_FIELDS = new Map<string, Set<string>>([
-  ["", new Set(["image"])],
-  ["metadata", new Set(["name", "generateName", "namespace", "uid", "resourceVersion"])],
-  ["ownerReferences", new Set(["kind", "name", "uid"])],
-  ["owners", new Set(["kind", "name"])],
-  ["spec", new Set(["nodeName"])],
-  ["labels", new Set(["pod-template-hash", "controller-revision-hash", "statefulset.kubernetes.io/pod-name"])],
-  ["pods", new Set(["name", "namespace", "node"])],
-  ["matches", new Set(["name", "namespace", "node"])],
-  ["projects", new Set(["name"])],
-  ["events", new Set(["object"])],
-  ...["containers", "initContainers", "ephemeralContainers"].map(
-    (field) => [field, new Set(["name", "image", "imageID"])] as const,
-  ),
-  ...["containerStatuses", "initContainerStatuses", "ephemeralContainerStatuses"].map(
-    (field) => [field, new Set(["name", "image", "imageID", "containerID"])] as const,
-  ),
-]);
-
-function scrubText(text: string): string {
-  return pi.scrubText(redactSecrets(text));
-}
-
-/** Scrub PI from string values only, so keys and JSON structure stay intact. */
-function scrubStructured(value: unknown, parent = "", key?: string): unknown {
-  if (typeof value === "string") {
-    return key !== undefined && IDENTIFIER_FIELDS.get(parent)?.has(key) ? value : scrubText(value);
-  }
-  if (value instanceof Date) return value.toISOString();
-  if (Array.isArray(value)) return value.map((item) => scrubStructured(item, parent, key));
-  if (value && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrubStructured(v, key ?? "", k)]));
-  }
-  return value;
-}
 
 /**
  * Re-request smaller pages until the result fits the output limit, instead of
@@ -165,18 +132,39 @@ export interface OpenShiftServerOptions {
   reader?: OpenShiftReader;
   /** Creates the kubeconfig-backed reader on first use and again after a 401, so a fresh `oc login` takes effect. */
   readerFactory?: () => OpenShiftReader;
+  /** Injected writer for tests. */
+  writer?: OpenShiftWriter;
+  /** Creates a fresh kubeconfig-backed writer; useful after a 401. */
+  writerFactory?: () => OpenShiftWriter;
+  /** Parsed write configuration for tests; production defaults to environment variables. */
+  writeConfig?: OpenShiftWriteConfig;
+  /** Injectable audit writer for tests. */
+  writeAudit?: OpenShiftWriteAuditSink;
+  /** Injectable clock for deterministic confirmation expiry tests. */
+  now?: () => number;
 }
 
 export function createOpenShiftServer(options: OpenShiftServerOptions = {}): McpServer {
-  const server = new McpServer({ name: "raven-openshift", version: "0.3.0" });
+  const server = new McpServer({ name: "raven-openshift", version: "0.4.1" });
   const createReader = options.readerFactory ?? (() => new KubeOpenShiftReader());
-  let reader = options.reader;
+  const createWriter = options.writerFactory ?? (() => new KubeOpenShiftWriter());
+  let reader = options.reader ?? options.writer;
+  let writer = options.writer;
   const client = (): OpenShiftReader => (reader ??= createReader());
+  const writeClient = (): OpenShiftWriter => (writer ??= createWriter());
+  const writeConfig = options.writeConfig ?? loadOpenShiftWriteConfig();
+  const writeAudit = options.writeAudit ?? new OpenShiftWriteAudit(writeConfig.auditDir);
+  let writeGuard: WriteGuard | undefined;
+  const guard = (): WriteGuard => (writeGuard ??= new WriteGuard(writeConfig, writeClient(), writeAudit, options.now));
   const run = async (fn: () => Promise<unknown>): Promise<ToolResult> => {
     try {
       return respond(await fn());
     } catch (err) {
-      if (!options.reader && err instanceof ApiException && err.code === 401) reader = undefined;
+      if (!options.reader && !options.writer && err instanceof ApiException && err.code === 401) reader = undefined;
+      if (!options.writer && err instanceof ApiException && err.code === 401) {
+        writer = undefined;
+        writeGuard = undefined;
+      }
       return fail(err);
     }
   };
@@ -438,6 +426,8 @@ export function createOpenShiftServer(options: OpenShiftServerOptions = {}): Mcp
         return sanitizeObject(object);
       }),
   );
+
+  registerWriteTools({ server, config: writeConfig, guard, reader: client, writer: writeClient, run });
 
   return server;
 }

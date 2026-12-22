@@ -99,7 +99,7 @@ export function render(data, opts = {}) {
   for (const s of data) {
     if (s.group !== group) { group = s.group; sections.push("", `### ${group}`); }
     if (s.write.length === 0) {
-      sections.push("", `#### ${s.pkg} — ${s.total} ${toolsWord(s.total)} (read-only)`, fence(s.read));
+      sections.push("", `#### ${s.pkg} — ${s.total} ${toolsWord(s.total)} (${s.accessLabel ?? "read-only"})`, fence(s.read));
     } else {
       sections.push(
         "", `#### ${s.pkg} — ${s.total} ${toolsWord(s.total)} (${s.read.length} read / ${s.write.length} write)`,

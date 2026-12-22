@@ -16,12 +16,12 @@
 | | Count |
 |---|---|
 | MCP servers | **19** |
-| Tools registered locally (in-process) | **245** |
-| Tools dynamically proxied from the remote Jarvis API | **~6** (not part of the 245 — see [jarvis-mcp](#jarvis-mcp--dynamic-remote-proxy--data-egress)) |
+| Tools registered locally (in-process) | **246** |
+| Tools dynamically proxied from the remote Jarvis API | **~6** (not part of the 246 — see [jarvis-mcp](#jarvis-mcp--dynamic-remote-proxy--data-egress)) |
 | Tools dynamically hosted by Sysdig Secure | Dynamic OAuth tool surface (excluded from totals) |
-| **Known tools advertised to the AI when everything is connected** | **~251**, excluding dynamic Sysdig tools |
+| **Known tools advertised to the AI when everything is connected** | **~252**, excluding dynamic Sysdig tools |
 | Mutating / write tools | **~82** (81 local + ~1 via Jarvis; Sysdig excluded) |
-| Read-only tools | **~169**, excluding dynamic Sysdig tools |
+| Read-only tools | **~170**, excluding dynamic Sysdig tools |
 | Non-server packages | `auth`, `pipeline`, `server-ui`, `raven-cli` |
 
 Servers map 1:1 to the keys in [`../.mcp.json`](../.mcp.json). The Atlassian-backed servers (Jira, Confluence, Bitbucket, Assets, Overview, Health, Bug Classifier) share one SiteMinder/Basic-Auth session; Server Monitor, IMIS, Azure DevOps / TFS, Sonar, Jenkins, Artifactory, RFC Buddy, and Jarvis authenticate separately via settings in the RAVEN credential store. Sysdig is a hosted OAuth MCP server and uses no Raven-local credentials.
@@ -46,11 +46,11 @@ Servers map 1:1 to the keys in [`../.mcp.json`](../.mcp.json). The Atlassian-bac
 | Artifactory | `artifactory` | 12 | 7 | 19 |
 | SharePoint | `sharepoint` | 9 | 0 | 9 |
 | GitHub | `github` | 19 | 15 | 34 |
-| OpenShift | `openshift` | 8 | 0 | 8 |
-| **Subtotal (local)** | | **164** | **81** | **245** |
+| OpenShift | `openshift` | 9 | 0 | 9 |
+| **Subtotal (local)** | | **165** | **81** | **246** |
 | Jarvis (remote proxy) | `jarvis` | ~5 | ~1 | ~6 |
 | Sysdig Secure (hosted OAuth) | `sysdig-secure-mcp` | dynamic | dynamic | not counted |
-| **Known advertised total** | | **~169** | **~82** | **~251** (excludes dynamic Sysdig tools) |
+| **Known advertised total** | | **~170** | **~82** | **~252** (excludes dynamic Sysdig tools) |
 
 ## Servers and tools
 
@@ -133,8 +133,10 @@ Servers map 1:1 to the keys in [`../.mcp.json`](../.mcp.json). The Atlassian-bac
 
 ### Container platform
 
-#### openshift-mcp — 8 tools (read-only)
-`openshift_list_projects`, `openshift_list_pods`, `openshift_get_pod`, `openshift_find_pods_by_image`, `openshift_list_events`, `openshift_get_pod_logs`, `openshift_list_resources`, `openshift_get_resource`
+#### openshift-mcp — 9 tools (read-only by default; opt-in guarded writes)
+`openshift_list_projects`, `openshift_list_pods`, `openshift_get_pod`, `openshift_find_pods_by_image`, `openshift_list_events`, `openshift_get_pod_logs`, `openshift_list_resources`, `openshift_get_resource`, `openshift_rollout_status`
+
+> Counts show the default read-only tools. Eight guarded write tools register only when `OPENSHIFT_WRITE_ENABLED=true` and `OPENSHIFT_WRITE_TOOLSETS` names `rollout` (`openshift_set_image`, `openshift_tag_image`, `openshift_set_triggers`, `openshift_rollout_pause`, `openshift_rollout_resume`, `openshift_rollout_restart`, `openshift_rollout_undo`) or `scale` (`openshift_scale`).
 
 ### Remote MCP servers (data egress)
 
@@ -261,8 +263,15 @@ If dedicated Jenkins credentials are omitted, the server falls back to the cache
 |----------|-----------|:---------:|---------|---------|
 | `KUBECONFIG` | optional | **yes** (file holds tokens) | openshift | kubeconfig path(s); default `~/.kube/config` as written by `oc login` |
 | `OPENSHIFT_CONTEXT` | optional | no | openshift | kubeconfig context to use instead of the current context |
-| `OPENSHIFT_ALLOWED_NAMESPACES` | **yes** | no | openshift | comma-separated projects the tools may read; every read must name one of them and cluster-scoped kinds are refused. The server will not start without it |
+| `OPENSHIFT_ALLOWED_NAMESPACES` | **yes** | no | openshift | comma-separated projects the tools may read or write; every operation must name one of them and cluster-scoped kinds are refused. The server will not start without it |
 | `OPENSHIFT_ALLOW_INSECURE_TLS` | optional | no | openshift | `true` accepts a kubeconfig with `insecure-skip-tls-verify` (refused by default) |
+| `OPENSHIFT_WRITE_ENABLED` | optional; default `false` | no | openshift | must be exactly `true` for guarded writes; does not register toolsets by itself |
+| `OPENSHIFT_WRITE_TOOLSETS` | optional | no | openshift | comma-separated opt-in write toolsets (`rollout`, `scale`); unknown names fail startup |
+| `OPENSHIFT_ALLOWED_CLUSTER_HOSTS` | optional | no | openshift | exact active API host allow-list; no schemes, ports, suffixes or wildcards |
+| `OPENSHIFT_DENIED_KINDS` | optional | no | openshift | additional Kubernetes kind denials; cannot remove fixed denials |
+| `OPENSHIFT_MAX_REPLICAS` | optional | no | openshift | positive replica ceiling for the `scale` toolset |
+| `OPENSHIFT_CONFIRM_TTL_SECONDS` | optional | no | openshift | single-use confirmation lifetime in seconds, 1–300 (default 300) |
+| `RAVEN_OPENSHIFT_AUDIT_DIR` | optional | no | openshift | owner-only hash-chained audit directory (default `~/.raven/audit`) |
 
 ### Server UI + tuning
 | Variable | Required? | Sensitive | Used by | Purpose |

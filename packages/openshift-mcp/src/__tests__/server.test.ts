@@ -72,6 +72,22 @@ describe("KubeOpenShiftReader", () => {
         resources: [{ name: "routes", kind: "Route", namespaced: true, verbs: ["list"] }],
       },
       "/apis/route.openshift.io/v1/namespaces/app-dev/routes": routes,
+      "/apis/build.openshift.io/v1": {
+        kind: "APIResourceList",
+        groupVersion: "build.openshift.io/v1",
+        resources: [
+          { name: "buildconfigs/webhooks", kind: "Build", namespaced: true, verbs: ["get"] },
+          { name: "builds", kind: "Build", namespaced: true, verbs: ["get"] },
+        ],
+      },
+      "/apis/build.openshift.io/v1/namespaces/app-dev/builds/api-7": {
+        apiVersion: "build.openshift.io/v1",
+        kind: "Build",
+        metadata: { name: "api-7", namespace: "app-dev" },
+        spec: {
+          source: { git: { uri: "https://github.example/app.git" }, revision: { commit: "abc123" } },
+        },
+      },
     };
     const http = createServer((req, res) => {
       requests.push(req.url ?? "");
@@ -97,6 +113,12 @@ describe("KubeOpenShiftReader", () => {
       expect(requests).toContain("/apis/route.openshift.io/v1/namespaces/app-dev/routes?limit=1");
       await expect(reader.isNamespaced("v1", "Node")).resolves.toBe(false);
       await expect(reader.isNamespaced("route.openshift.io/v1", "Route")).resolves.toBe(true);
+      const build = await reader.get("build.openshift.io/v1", "Build", "api-7", "app-dev");
+      expect(build.metadata?.name).toBe("api-7");
+      expect(requests).toContain("/apis/build.openshift.io/v1/namespaces/app-dev/builds/api-7");
+      expect(requests).not.toContain(
+        "/apis/build.openshift.io/v1/namespaces/app-dev/buildconfigs/webhooks/api-7",
+      );
       await expect(reader.get("route.openshift.io/v1", "Route", "missing", "app-dev")).rejects.toMatchObject({ code: 401 });
     } finally {
       http.close();

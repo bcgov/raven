@@ -19,6 +19,7 @@ describe("render", () => {
   const data = [
     { display: "Demo", pkg: "demo-mcp", mcpKey: "demo", group: "Group A", total: 2, read: ["r1"], write: ["w1"] },
     { display: "Solo", pkg: "solo-mcp", mcpKey: "solo", group: "Group A", total: 1, read: ["only"], write: [], note: "a note" },
+    { display: "Opt", pkg: "opt-mcp", mcpKey: "opt", group: "Group A", total: 1, read: ["r2"], write: [], accessLabel: "read-only by default" },
   ];
   const out = render(data, {
     jarvis: { display: "Jarvis", mcpKey: "jarvis", read: 5, write: 1, total: 6 },
@@ -30,6 +31,7 @@ describe("render", () => {
   it("pluralizes tool vs tools", () => {
     expect(out).toContain("#### solo-mcp — 1 tool (read-only)");
     expect(out).toContain("#### demo-mcp — 2 tools (1 read / 1 write)");
+    expect(out).toContain("#### opt-mcp — 1 tool (read-only by default)");
   });
   it("emits read/write bullets and bare read-only lists", () => {
     expect(out).toContain("- **Read:** `r1`");
@@ -40,8 +42,8 @@ describe("render", () => {
     expect(out).toContain("> a note");
   });
   it("computes local subtotal and advertised totals incl. jarvis", () => {
-    expect(out).toContain("| **Subtotal (local)** | | **2** | **1** | **3** |");
-    expect(out).toContain("**~9**"); // 3 local + 6 jarvis = 9 advertised
+    expect(out).toContain("| **Subtotal (local)** | | **3** | **1** | **4** |");
+    expect(out).toContain("**~10**"); // 4 local + 6 jarvis = 10 advertised
     expect(out).toContain("| MCP servers | **4** |");
   });
 });
