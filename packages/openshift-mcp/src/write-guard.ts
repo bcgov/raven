@@ -197,6 +197,21 @@ export class WriteGuard {
       rollbackArgs: plan.rollbackArgs,
     };
 
+    // Verify and consume a supplied token before the no-op shortcut so a used,
+    // expired, or mismatched token is never reported as a successful live call.
+    const stored =
+      !options.dryRun && options.confirm
+        ? this.verifyConfirmation(options.confirm, {
+            actor: actor.username,
+            cluster,
+            targetKey: targetKey(plan.target),
+            operation: plan.operation,
+            resourceVersion,
+            expectedBefore: canonical(before),
+            expectedAfter: canonical(after),
+          })
+        : undefined;
+
     if (!changed) {
       await this.audit.append({ ...base, result: "no-op" });
       return {
@@ -274,20 +289,7 @@ export class WriteGuard {
       };
     }
 
-    const stored = options.confirm ? this.consume(options.confirm) : undefined;
     if (!stored) throw new Error("Live write requires the current confirm token returned by the matching dry run.");
-    if (stored.expiresAt < this.now()) throw new Error("Confirmation token expired; run a new dry run.");
-    if (stored.actor !== actor.username || stored.cluster !== cluster || stored.targetKey !== targetKey(plan.target)) {
-      throw new Error("Confirmation token is bound to a different verified actor, cluster, or resource.");
-    }
-    if (
-      stored.operation !== plan.operation ||
-      stored.resourceVersion !== resourceVersion ||
-      stored.expectedBefore !== canonical(before) ||
-      stored.expectedAfter !== canonical(after)
-    ) {
-      throw new Error("The resource or requested transition changed after the dry run. Run a new dry run.");
-    }
 
     const liveContext = this.writer.clusterContext();
     const liveHost = assertAllowedClusterHost(this.config, liveContext.host);
@@ -383,6 +385,31 @@ export class WriteGuard {
       result.auditIncomplete = true;
     }
     return result;
+  }
+
+  private verifyConfirmation(
+    token: string,
+    expected: Omit<StoredConfirmation, "token" | "expiresAt">,
+  ): StoredConfirmation {
+    const stored = this.consume(token);
+    if (!stored) throw new Error("Live write requires the current confirm token returned by the matching dry run.");
+    if (stored.expiresAt < this.now()) throw new Error("Confirmation token expired; run a new dry run.");
+    if (
+      stored.actor !== expected.actor ||
+      stored.cluster !== expected.cluster ||
+      stored.targetKey !== expected.targetKey
+    ) {
+      throw new Error("Confirmation token is bound to a different verified actor, cluster, or resource.");
+    }
+    if (
+      stored.operation !== expected.operation ||
+      stored.resourceVersion !== expected.resourceVersion ||
+      stored.expectedBefore !== expected.expectedBefore ||
+      stored.expectedAfter !== expected.expectedAfter
+    ) {
+      throw new Error("The resource or requested transition changed after the dry run. Run a new dry run.");
+    }
+    return stored;
   }
 
   private consume(token: string): StoredConfirmation | undefined {

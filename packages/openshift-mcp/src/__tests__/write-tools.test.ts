@@ -468,6 +468,27 @@ describe("OpenShift Phase 1 writes", () => {
     expect(writer.patch).not.toHaveBeenCalled();
   });
 
+  it("rejects an invalid confirm token on a live no-op instead of reporting success", async () => {
+    const writer = mockWriter();
+    const { client, close } = await connect(writer);
+    closes.push(close);
+    const result = await client.callTool({
+      name: "openshift_set_image",
+      arguments: {
+        namespace: "app-dev",
+        kind: "Deployment",
+        name: "api",
+        container: "app",
+        image: `registry.example/api@${OLD_DIGEST}`,
+        dryRun: false,
+        confirm: "raven-confirm-already-used",
+      },
+    });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toMatch(/current confirm token/i);
+    expect(writer.patch).not.toHaveBeenCalled();
+  });
+
   it("returns digest-based rollback args and resolves revision undo to a digest", async () => {
     const writer = mockWriter();
     const replica = workload("Deployment", "api-7");
