@@ -196,7 +196,7 @@ packages/
   rfcbuddy-mcp/         # RFC Buddy (RFC search)
   artifactory-mcp/      # JFrog Artifactory artifacts, build-info, and guarded transfers
   github-mcp/           # GitHub GHAS security (SARIF, alerts), issues, PRs; allow-list gated
-  openshift-mcp/        # OpenShift projects, pods, logs, events, workloads (read-only; RBAC + namespace allowlist)
+  openshift-mcp/        # OpenShift projects, pods, logs, events, workloads (read-only by default; opt-in guarded rollout/scale writes; RBAC + namespace allowlist)
 ```
 
 Raven-owned MCP servers (apart from the Jarvis proxy's dynamic tool registration) follow this local stdio pattern; hosted Sysdig is not a Raven package:
@@ -250,7 +250,7 @@ RAVEN excludes broad administrative and arbitrary-execution capabilities. The re
 | Send data to arbitrary external URLs | **No** | Tools call only fixed, configured endpoints (§11.3), never URLs the AI chooses. (`jarvis-mcp` proxies to one such endpoint — the Jarvis API — not an arbitrary-URL capability.) |
 | Execute arbitrary commands | **No** | No `exec` or `eval` tool exists. Server monitoring validates commands against an allowlist. |
 | Access arbitrary local files | **No** | Artifactory uploads and downloads are confined to mode-restricted configured directories; paths cannot escape those roots. |
-| Modify server configurations | **No** | Server monitor tools are strictly read-only. OpenShift tools issue only HTTP GETs; there is no exec, scale, apply or delete tool. |
+| Modify server configurations | **No by default** (OpenShift opt-in writes only) | Server monitor tools are strictly read-only. OpenShift tools are read-only by default and have no exec, apply or delete tool. The opt-in `rollout` and `scale` toolsets can change allow-listed workloads (image, triggers, pause/resume, restart, undo, replicas) only after a dry run and a single-use confirmation, and every change is audited. |
 | Create user accounts | **No** | No user management tools exist. |
 | Change permissions | **No** | No IAM or permission tools exist. |
 | Access other systems | **No, except configured services** | Tools connect only to configured endpoints: Jira, Confluence, Bitbucket, Jira Assets, Jenkins, application servers, and — when configured — Azure DevOps, SonarQube, Artifactory, RFC Buddy, the OpenShift API server from the user's kubeconfig, and the Jarvis proxy. The MCP client connects directly to hosted Sysdig Secure (§11.3). |

@@ -320,7 +320,7 @@ All GitHub tools refuse to run without `GITHUB_REPOSITORY_ALLOWLIST`; mutating t
 OpenShift settings (reads are always available; guarded writes are off by default; the server uses your existing `oc login` kubeconfig — no token goes in `~/.raven/.env`). The OpenShift server refuses to start until `OPENSHIFT_ALLOWED_NAMESPACES` is set:
 
 ```env
-# Required for the OpenShift tools: comma-separated projects they may read; requests elsewhere are refused
+# Required for the OpenShift tools: comma-separated projects they may read (and write, when writes are enabled); requests elsewhere are refused
 # OPENSHIFT_ALLOWED_NAMESPACES=abc123-dev,abc123-test
 # Optional: kubeconfig context to use (default: the current `oc` context)
 # OPENSHIFT_CONTEXT=abc123-dev/api-cluster-example:6443/jdoe
@@ -929,7 +929,7 @@ raven/                           ← RAVEN root (run npm commands here)
     jenkins-mcp/       Jenkins MCP server (jobs, builds, queue, artifacts, promotions, credentials)
     rfcbuddy-mcp/      RFC Buddy MCP server (RFC schedules search and baseline tracking)
     artifactory-mcp/   JFrog Artifactory MCP server (artifacts, build-info, guarded transfers)
-    openshift-mcp/     OpenShift MCP server (projects, pods, logs, events, workloads, image-to-pod mapping — read-only)
+    openshift-mcp/     OpenShift MCP server (projects, pods, logs, events, workloads, image-to-pod mapping — read-only by default; opt-in guarded rollout/scale writes)
     pipeline/          Autonomous DevOps pipeline CLI (GitHub Copilot SDK + MCP tools)
     raven-cli/         CLI interface (coming soon)
     server-ui/         Web UI for server monitoring (see SERVER_MONITOR_UI.md)

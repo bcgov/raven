@@ -71,7 +71,7 @@ oc adm policy add-role-to-user view <user> -n <project>
 
 ## Guarded write model
 
-The normal Raven configuration remains **read-only**. A write toolset is both unregistered and unusable until it is listed in `OPENSHIFT_WRITE_TOOLSETS`; `OPENSHIFT_WRITE_ENABLED` must also be exactly `true` for a live or dry-run write tool call.
+By default the server is **read-only**. A write toolset is both unregistered and unusable until it is listed in `OPENSHIFT_WRITE_TOOLSETS`; `OPENSHIFT_WRITE_ENABLED` must also be exactly `true` for a live or dry-run write tool call.
 
 Every write:
 

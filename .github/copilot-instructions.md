@@ -70,7 +70,7 @@ raven/
     ├── sonar-mcp/      — @nrs/sonar-mcp (SonarQube issues/quality gate/hotspots/metrics + local scan)
     ├── artifactory-mcp/ — @nrs/artifactory-mcp (Artifactory artifacts, build-info, guarded transfers)
     ├── jenkins-mcp/    — @nrs/jenkins-mcp (Jenkins jobs/builds/config/queue/artifacts/promotions/credentials)
-    ├── openshift-mcp/  — @nrs/openshift-mcp (OpenShift projects/pods/logs/events/workloads — READ-ONLY). Exports `./client`.
+    ├── openshift-mcp/  — @nrs/openshift-mcp (OpenShift projects/pods/logs/events/workloads — read-only by default; opt-in guarded rollout/scale writes). Exports `./client`.
     ├── server-mcp/     — @nrs/server-mcp: in-process ssh2 + log search. Exports `./client`.
     ├── imis-mcp/       — @nrs/imis-mcp: SSH explorer for IMIS-tracked servers. Exports `./client`.
     ├── server-ui/      — @nrs/server-ui (Express dashboard, port 3777)
@@ -403,7 +403,7 @@ For US Cloud scans (`sonarqube.us`), pass `-Dsonar.region=us` in `extraArgs`; sc
 - `sonar_get_project_metrics` — Retrieve headline metrics for the project’s main branch (ratings, coverage, duplications, LOC, etc.).
 - `sonar_run_scan` — Run a local sonar-scanner analysis for a given working directory.
 
-### OpenShift (READ-ONLY)
+### OpenShift (read-only by default, opt-in guarded writes)
 
 Uses the kubeconfig written by `oc login` (optional `KUBECONFIG`, `OPENSHIFT_CONTEXT`). `OPENSHIFT_ALLOWED_NAMESPACES` is required (the server will not start without it) and restricts reads and writes to named projects; cluster-scoped kinds are refused for writes. The default runtime is read-only. Writes require `OPENSHIFT_WRITE_ENABLED=true` plus an explicit `OPENSHIFT_WRITE_TOOLSETS` entry; rollout and scale tools additionally enforce dry-run, actor/cluster-bound single-use confirmation, namespace/host allow-lists, RBAC preflight, optimistic locking, and audit. Secrets, ServiceAccounts, RBAC and identity resources are always refused; credential-like fields, URL passwords and private keys are redacted.
 - `openshift_list_projects` / `openshift_list_pods` / `openshift_get_pod` — Project and pod inventory with container images and resolved digests.

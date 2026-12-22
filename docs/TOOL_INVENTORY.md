@@ -133,7 +133,7 @@ Servers map 1:1 to the keys in [`../.mcp.json`](../.mcp.json). The Atlassian-bac
 
 ### Container platform
 
-#### openshift-mcp — 9 tools (read-only)
+#### openshift-mcp — 9 tools (read-only by default; opt-in guarded writes)
 `openshift_list_projects`, `openshift_list_pods`, `openshift_get_pod`, `openshift_find_pods_by_image`, `openshift_list_events`, `openshift_get_pod_logs`, `openshift_list_resources`, `openshift_get_resource`, `openshift_rollout_status`
 
 > Counts show the default read-only tools. Eight guarded write tools register only when `OPENSHIFT_WRITE_ENABLED=true` and `OPENSHIFT_WRITE_TOOLSETS` names `rollout` (`openshift_set_image`, `openshift_tag_image`, `openshift_set_triggers`, `openshift_rollout_pause`, `openshift_rollout_resume`, `openshift_rollout_restart`, `openshift_rollout_undo`) or `scale` (`openshift_scale`).
