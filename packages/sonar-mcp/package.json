@@ -15,7 +15,7 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@nrs/auth": "*",
     "cross-spawn": "^7.0.6",
     "zod": "^4.6.7"
